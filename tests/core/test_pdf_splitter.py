@@ -220,3 +220,32 @@ def test_visual_toc_paginates_beyond_24_items(tmp_path: Path):
             target = next(i for i, pg in enumerate(r.pages) if pg.indirect_reference == ref)
             txt = r.pages[target].extract_text() or ""
             assert "ClinStReport" not in txt  # 占位检查：不跳回目录页
+
+
+def test_split_landscape_pdf_keeps_fallback_toc_portrait_and_body_landscape(tmp_path: Path, monkeypatch):
+    """拆分横向 PDF 且回退内置目录生成器时：仅目录页为纵向，正文页保持原横向。"""
+    monkeypatch.setattr("wdt.core.pdf_splitter.create_toc_pages_batch", lambda *a, **kw: [b""])
+
+    writer = PdfWriter()
+    for _ in range(3):
+        writer.add_blank_page(width=841.890, height=595.276)
+    writer.add_outline_item("14.1 Landscape Table", page_number=0)
+
+    pdf_path = tmp_path / "landscape.pdf"
+    with open(pdf_path, "wb") as f:
+        writer.write(f)
+
+    results = split_pdf_by_outline(pdf_path, out_dir=tmp_path / "out", with_visual_toc=True)
+    assert len(results) == 1
+
+    r = PdfReader(str(results[0].output_path))
+    assert len(r.pages) == 4
+
+    # 第 0 页为目录页：纵向
+    toc_box = r.pages[0].mediabox
+    assert float(toc_box.width) < float(toc_box.height)
+
+    # 第 1~3 页为正文页：保持原横向
+    for idx in range(1, 4):
+        body_box = r.pages[idx].mediabox
+        assert float(body_box.width) > float(body_box.height)

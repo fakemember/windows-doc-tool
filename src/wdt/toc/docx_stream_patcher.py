@@ -166,6 +166,164 @@ def _find_max_bookmark_id(doc_bytes: bytes) -> int:
     return max(existing_ids) if existing_ids else -1
 
 
+def _rescale_header_footer_xml(xml_str: str, scale: float) -> str:
+    """将横向页眉/页脚 XML 中的制表位与表格列宽按比例缩放到纵向版心宽度。"""
+
+    def _scale_attr(tag: str, attr: str, min_val: int = 0) -> str:
+        return re.sub(
+            rf'(\b{attr}=")(\d+)(")',
+            lambda m: f"{m.group(1)}{max(min_val, round(int(m.group(2)) * scale))}{m.group(3)}",
+            tag,
+            count=1,
+        )
+
+    def _fix_tab(m: re.Match[str]) -> str:
+        return _scale_attr(m.group(0), "w:pos", 0)
+
+    def _fix_tbl_or_tc_w(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        if 'w:type="pct"' in tag or "w:type='pct'" in tag:
+            return tag
+        return _scale_attr(tag, "w:w", 1)
+
+    def _fix_grid_col(m: re.Match[str]) -> str:
+        return _scale_attr(m.group(0), "w:w", 1)
+
+    xml_str = re.sub(r"<w:tab\b[^>]*>", _fix_tab, xml_str)
+    xml_str = re.sub(r"<w:(?:tblW|tcW)\b[^>]*>", _fix_tbl_or_tc_w, xml_str)
+    xml_str = re.sub(r"<w:gridCol\b[^>]*>", _fix_grid_col, xml_str)
+    return xml_str
+
+
+def _clone_portrait_headers_footers(
+    docx_path: Path,
+    sect_template: str,
+    old_text_w: int,
+    new_text_w: int,
+) -> tuple[str, dict[str, bytes]]:
+    """当目录节从横向转为纵向时，克隆并缩放其引用的页眉/页脚，不改动正文节的原始页眉/页脚。"""
+    if old_text_w <= new_text_w:
+        return sect_template, {}
+
+    refs = re.findall(
+        r'<w:(header|footer)Reference\b[^>]*?\br:id="(rId[^"]+)"[^>]*/>',
+        sect_template,
+    )
+    if not refs:
+        return sect_template, {}
+
+    scale = new_text_w / old_text_w
+    extra_files: dict[str, bytes] = {}
+    rid_map: dict[str, str] = {}
+
+    with zipfile.ZipFile(docx_path, "r") as z:
+        namelist_set = set(z.namelist())
+        if "word/_rels/document.xml.rels" not in namelist_set:
+            return sect_template, {}
+
+        rels_xml = z.read("word/_rels/document.xml.rels").decode("utf-8", errors="replace")
+        ct_xml = (
+            z.read("[Content_Types].xml").decode("utf-8", errors="replace")
+            if "[Content_Types].xml" in namelist_set
+            else ""
+        )
+        max_rid = max((int(n) for n in re.findall(r'Id="rId(\d+)"', rels_xml)), default=0)
+
+        new_rels_entries: list[str] = []
+        new_ct_entries: list[str] = []
+
+        for kind, old_rid in refs:
+            if old_rid in rid_map:
+                continue
+            m_rel = re.search(
+                rf'<Relationship\b[^>]*\bId="{re.escape(old_rid)}"[^>]*>',
+                rels_xml,
+            )
+            if not m_rel:
+                continue
+            rel_tag = m_rel.group(0)
+            m_target = re.search(r'\bTarget="([^"]+)"', rel_tag)
+            m_type = re.search(r'\bType="([^"]+)"', rel_tag)
+            if not m_target or not m_type:
+                continue
+
+            target = m_target.group(1)
+            orig_zip_path = target.lstrip("/") if target.startswith("/") else f"word/{target}"
+            if orig_zip_path not in namelist_set:
+                continue
+
+            base_name = Path(orig_zip_path).name
+            cand_name = f"wdt_toc_{base_name}"
+            suffix_idx = 1
+            while f"word/{cand_name}" in namelist_set or f"word/{cand_name}" in extra_files:
+                stem = Path(base_name).stem
+                ext = Path(base_name).suffix
+                cand_name = f"wdt_toc_{stem}_{suffix_idx}{ext}"
+                suffix_idx += 1
+
+            new_zip_path = f"word/{cand_name}"
+            max_rid += 1
+            new_rid = f"rId{max_rid}"
+            rid_map[old_rid] = new_rid
+
+            hf_xml = z.read(orig_zip_path).decode("utf-8", errors="replace")
+            extra_files[new_zip_path] = _rescale_header_footer_xml(hf_xml, scale).encode("utf-8")
+
+            orig_rels_part = f"word/_rels/{base_name}.rels"
+            if orig_rels_part in namelist_set:
+                extra_files[f"word/_rels/{cand_name}.rels"] = z.read(orig_rels_part)
+
+            new_rels_entries.append(
+                f'<Relationship Id="{new_rid}" Type="{m_type.group(1)}" Target="{cand_name}"/>'
+            )
+            ctype = (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+                if kind == "header"
+                else "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+            )
+            new_ct_entries.append(f'<Override PartName="/{new_zip_path}" ContentType="{ctype}"/>')
+
+        if not rid_map:
+            return sect_template, {}
+
+        if "</Relationships>" in rels_xml:
+            rels_xml = rels_xml.replace(
+                "</Relationships>", "".join(new_rels_entries) + "</Relationships>"
+            )
+            extra_files["word/_rels/document.xml.rels"] = rels_xml.encode("utf-8")
+
+        if ct_xml and "</Types>" in ct_xml:
+            ct_xml = ct_xml.replace("</Types>", "".join(new_ct_entries) + "</Types>")
+            extra_files["[Content_Types].xml"] = ct_xml.encode("utf-8")
+
+    def _replace_ref_rid(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        for old_rid, new_rid in rid_map.items():
+            tag = tag.replace(f'r:id="{old_rid}"', f'r:id="{new_rid}"')
+        return tag
+
+    sect_template = re.sub(r"<w:(?:header|footer)Reference\b[^>]*/>", _replace_ref_rid, sect_template)
+    return sect_template, extra_files
+
+
+def _ensure_portrait_sect(sect_xml: str) -> str:
+    """确保目录节的 sectPr 为纵向（portrait）：若为横向则交换宽高并移除 orient="landscape"。"""
+
+    def _fix_pgsz(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        m_w = re.search(r'\bw:w="(\d+)"', tag)
+        m_h = re.search(r'\bw:h="(\d+)"', tag)
+        if m_w and m_h:
+            w, h = int(m_w.group(1)), int(m_h.group(1))
+            if w > h:
+                tag = re.sub(r'\bw:w="\d+"', f'w:w="{h}"', tag, count=1)
+                tag = re.sub(r'\bw:h="\d+"', f'w:h="{w}"', tag, count=1)
+        tag = re.sub(r'\s*\bw:orient="landscape"', "", tag)
+        return tag
+
+    return re.sub(r"<w:pgSz\b[^>]*>", _fix_pgsz, sect_xml, count=1)
+
+
 def _parse_sect_geometry(sect_xml: str) -> tuple[int, int, int]:
     """解析 sectPr 中的页面宽度与左右页边距（dxa）。返回 (width, left_margin, right_margin)。"""
     width = 11906
@@ -572,7 +730,16 @@ def inject_toc(
             '</w:sectPr>'
         )
 
+    orig_pg_w, _, _ = _parse_sect_geometry(sect_template)
+    sect_template = _ensure_portrait_sect(sect_template)
     pg_w, pg_left, pg_right = _parse_sect_geometry(sect_template)
+    extra_hf_replacements: dict[str, bytes] = {}
+    if orig_pg_w > pg_w:
+        old_text_w = max(1000, orig_pg_w - pg_left - pg_right)
+        new_text_w = max(1000, pg_w - pg_left - pg_right)
+        sect_template, extra_hf_replacements = _clone_portrait_headers_footers(
+            docx_path, sect_template, old_text_w, new_text_w
+        )
     # 版心宽度，保留 120 dxa (~6pt) 安全边界以防极端字体触顶换行
     right_tab_pos = max(1000, pg_w - pg_left - pg_right - 120)
 
@@ -780,6 +947,7 @@ def inject_toc(
     rewrite_zip(
         docx_path=docx_path,
         replacements={
+            **extra_hf_replacements,
             "word/document.xml": new_doc_bytes,
             "word/styles.xml": new_styles_xml.encode("utf-8"),
             "word/settings.xml": new_settings_xml.encode("utf-8"),

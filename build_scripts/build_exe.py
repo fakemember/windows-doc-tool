@@ -42,6 +42,8 @@ def build_pyinstaller_args(
         str(dist_dir),
         "--workpath",
         str(work_dir),
+        "--specpath",
+        str(work_dir),
         "--collect-all",
         "wdt",
     ]

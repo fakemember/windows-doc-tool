@@ -569,3 +569,124 @@ def test_reuse_toc_title_page_with_separate_sect_paragraph(tmp_path: Path):
     assert 'w:w="11907"' in first_sect and 'w:h="16840"' in first_sect
     headings = ["14.1 首次给药", "14.2 疗效评估"]
     assert all(h in doc_str for h in headings)
+
+
+def test_landscape_body_keeps_toc_portrait_and_body_landscape(tmp_path: Path):
+    """无模板占位页且正文为横向时：仅插入的目录节强制纵向，正文节保持原横向不动。"""
+    landscape_sect = (
+        '<w:sectPr><w:pgSz w:w="16840" w:h="11907" w:orient="landscape"/>'
+        '<w:pgMar w:top="432" w:right="1296" w:bottom="288" w:left="1296" w:header="720" w:footer="720"/></w:sectPr>'
+    )
+    docx_file = tmp_path / "test_landscape_body.docx"
+    build_docx(
+        docx_file,
+        [
+            {"text": "14.1 首次给药", "pstyle": "Heading1"},
+            {"text": "14.2 疗效评估", "pstyle": "Heading1"},
+        ],
+        body_sect_pr=landscape_sect,
+    )
+
+    inject_toc(docx_file, TocConfig(page_mode=PageMode.STATIC_RESTART))
+    doc_str, _, _ = _read_docx_xmls(docx_file)
+    ET.fromstring(doc_str)
+
+    sects = re.findall(r"<w:sectPr\b.*?</w:sectPr>", doc_str, re.DOTALL)
+    assert len(sects) == 2
+
+    # 插入的目录节（第一个 sectPr）必须是纵向，且不含 orient="landscape"
+    toc_sect, body_sect = sects[0], sects[1]
+    assert 'w:w="11907"' in toc_sect and 'w:h="16840"' in toc_sect
+    assert 'w:orient="landscape"' not in toc_sect
+
+    # 正文节（第二个 sectPr）保持原横向不变
+    assert 'w:w="16840"' in body_sect and 'w:h="11907"' in body_sect
+    assert 'w:orient="landscape"' in body_sect
+
+    # 右制表位按纵向版心计算：11907 - 1296 - 1296 - 120 = 9195
+    assert 'w:pos="9195"' in doc_str
+
+
+def test_landscape_footer_is_cloned_and_rescaled_only_for_toc(tmp_path: Path):
+    """横向正文转为纵向目录时，克隆并缩放目录页脚以保住右侧页码，正文页脚完全不动。"""
+    landscape_sect = (
+        '<w:sectPr>'
+        '<w:footerReference w:type="default" r:id="rId9"/>'
+        '<w:pgSz w:w="16840" w:h="11907" w:orient="landscape"/>'
+        '<w:pgMar w:top="432" w:right="1296" w:bottom="288" w:left="1296" w:header="720" w:footer="720"/>'
+        '</w:sectPr>'
+    )
+    docx_file = tmp_path / "test_landscape_footer.docx"
+    build_docx(
+        docx_file,
+        [
+            {"text": "14.1 首次给药", "pstyle": "Heading1"},
+            {"text": "14.2 疗效评估", "pstyle": "Heading1"},
+        ],
+        body_sect_pr=landscape_sect,
+    )
+
+    footer_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:p><w:pPr><w:tabs>'
+        '<w:tab w:val="center" w:pos="7124"/>'
+        '<w:tab w:val="right" w:pos="14248"/>'
+        '</w:tabs></w:pPr>'
+        '<w:r><w:t>09DEC2026</w:t><w:tab/><w:t>ClinStReport</w:t><w:tab/><w:t>Page 1</w:t></w:r></w:p>'
+        '</w:ftr>'
+    )
+    with zipfile.ZipFile(docx_file, "r") as zin:
+        entries = {name: zin.read(name) for name in zin.namelist()}
+
+    rels_str = entries["word/_rels/document.xml.rels"].decode("utf-8").replace(
+        "</Relationships>",
+        '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>'
+        "</Relationships>",
+    )
+    ct_str = entries["[Content_Types].xml"].decode("utf-8").replace(
+        "</Types>",
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
+        "</Types>",
+    )
+    entries["word/_rels/document.xml.rels"] = rels_str.encode("utf-8")
+    entries["[Content_Types].xml"] = ct_str.encode("utf-8")
+    entries["word/footer1.xml"] = footer_xml.encode("utf-8")
+    entries["word/document.xml"] = entries["word/document.xml"].replace(
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+    )
+
+    with zipfile.ZipFile(docx_file, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(name, data)
+
+    inject_toc(docx_file, TocConfig(page_mode=PageMode.STATIC_RESTART))
+
+    with zipfile.ZipFile(docx_file, "r") as z:
+        names = set(z.namelist())
+        assert "word/wdt_toc_footer1.xml" in names
+        orig_footer = z.read("word/footer1.xml").decode("utf-8")
+        toc_footer = z.read("word/wdt_toc_footer1.xml").decode("utf-8")
+        new_rels = z.read("word/_rels/document.xml.rels").decode("utf-8")
+        new_ct = z.read("[Content_Types].xml").decode("utf-8")
+        new_doc = z.read("word/document.xml").decode("utf-8")
+
+    for xml_text in (orig_footer, toc_footer, new_rels, new_ct, new_doc):
+        ET.fromstring(xml_text)
+
+    # 原页脚完全不动
+    assert 'w:pos="14248"' in orig_footer
+    assert 'w:pos="7124"' in orig_footer
+
+    # 目录克隆页脚按纵向版心 9315 / 14248 缩放
+    assert 'w:pos="9315"' in toc_footer
+    assert 'w:pos="4658"' in toc_footer
+
+    sects = re.findall(r"<w:sectPr\b.*?</w:sectPr>", new_doc, re.DOTALL)
+    assert len(sects) == 2
+    toc_sect, body_sect = sects[0], sects[1]
+    assert 'r:id="rId9"' not in toc_sect
+    assert 'r:id="rId10"' in toc_sect
+    assert 'r:id="rId9"' in body_sect

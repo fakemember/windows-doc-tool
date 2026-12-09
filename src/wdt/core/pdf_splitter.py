@@ -688,7 +688,8 @@ def split_pdf_by_outline(
                 if not toc_bytes:
                     toc_bytes = generate_toc_pdf_page(
                         vol,
-                        page_width=p_width, page_height=p_height,
+                        page_width=min(p_width, p_height),
+                        page_height=max(p_width, p_height),
                         items_override=page_items or None,
                     )
                 vol_toc_pages[page_no] = (toc_bytes, page_items)
