@@ -96,8 +96,9 @@ def test_ui_options_mapping_run_mode(main_window):
     main_window.chk_pdf.setChecked(True)
     main_window.chk_force.setChecked(True)
 
-    # 选择现代科技蓝样式
-    main_window.card_modern.setChecked(True)
+    # 选择英文规范样式
+    main_window.card_en.setChecked(True)
+    assert main_window.edit_toc_title.text() == "Table of Contents"
     main_window.combo_depth.setCurrentIndex(2)  # 1-3 级
     main_window.edit_toc_title.setText("临床试验报告目录")
     main_window.combo_position.setCurrentIndex(1)  # before-first-heading
@@ -113,7 +114,7 @@ def test_ui_options_mapping_run_mode(main_window):
     assert opts.force is True
 
     assert opts.toc is not None
-    assert opts.toc.style == TocStyle.MODERN_ACCENT
+    assert opts.toc.style == TocStyle.EN
     assert opts.toc.depth == 3
     assert opts.toc.title == "临床试验报告目录"
     assert opts.toc.position == Position.BEFORE_FIRST_HEADING

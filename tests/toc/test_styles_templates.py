@@ -1,6 +1,6 @@
 """
 tests/toc/test_styles_templates.py
-验证 4 种预设 TOC 样式模板生成的 XML 合法性及关键排版属性。
+验证中文 (ZH) 与英文 (EN) 两套 TOC 样式模板生成的 XML 合法性及关键排版属性。
 """
 
 import xml.etree.ElementTree as ET
@@ -39,7 +39,7 @@ def test_fragment_skips_existing_styles():
         '<w:style w:type="paragraph" w:styleId="TOC1"/>'
         '<w:style w:type="character" w:styleId="a7"/>'
     )
-    fragment = toc_styles_fragment(TocStyle.CLASSIC_DOT, 3, existing_styles_xml=existing)
+    fragment = toc_styles_fragment(TocStyle.ZH, 3, existing_styles_xml=existing)
     root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{fragment}</w:styles>')
     style_ids = [s.attrib.get(f"{{{W_NS}}}styleId") for s in root.findall("w:style", NS)]
 
@@ -53,7 +53,7 @@ def test_fragment_skips_existing_styles():
 
 def test_indentation_progression():
     """验证多级目录样式缩进递增"""
-    fragment = toc_styles_fragment(TocStyle.CLASSIC_DOT, depth=3)
+    fragment = toc_styles_fragment(TocStyle.ZH, depth=3)
     root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{fragment}</w:styles>')
 
     # TOC1 无缩进
@@ -77,40 +77,16 @@ def test_indentation_progression():
     assert ind3.attrib.get(f"{{{W_NS}}}left") == "840"
 
 
-def test_modern_accent_highlight():
-    """验证 Modern Accent 样式的色彩规范"""
-    fragment = toc_styles_fragment(TocStyle.MODERN_ACCENT, depth=2)
-    root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{fragment}</w:styles>')
+def test_zh_and_en_fonts():
+    """验证 ZH 使用 Times New Roman + 宋体，EN 使用纯 Times New Roman"""
+    zh_root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{toc_styles_fragment(TocStyle.ZH, depth=1)}</w:styles>')
+    zh_fonts = zh_root.find("./w:style[@w:styleId='TOC1']/w:rPr/w:rFonts", NS)
+    assert zh_fonts is not None
+    assert zh_fonts.attrib.get(f"{{{W_NS}}}ascii") == "Times New Roman"
+    assert zh_fonts.attrib.get(f"{{{W_NS}}}eastAsia") == "宋体"
 
-    # TOC Heading 颜色为 1F4E79
-    s_heading = root.find("./w:style[@w:styleId='TOC']", NS)
-    color_h = s_heading.find("./w:rPr/w:color", NS)
-    assert color_h is not None
-    assert color_h.attrib.get(f"{{{W_NS}}}val") == "1F4E79"
-
-    # TOC1 样式带加粗和 1F4E79
-    s_toc1 = root.find("./w:style[@w:styleId='TOC1']", NS)
-    b_toc1 = s_toc1.find("./w:rPr/w:b", NS)
-    color_toc1 = s_toc1.find("./w:rPr/w:color", NS)
-    assert b_toc1 is not None
-    assert color_toc1 is not None
-    assert color_toc1.attrib.get(f"{{{W_NS}}}val") == "1F4E79"
-
-
-def test_regulatory_listing_fonts():
-    """验证 Regulatory 样式的字体与黑色大标题"""
-    fragment = toc_styles_fragment(TocStyle.REGULATORY_LISTING, depth=1)
-    root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{fragment}</w:styles>')
-
-    s_heading = root.find("./w:style[@w:styleId='TOC']", NS)
-    color_h = s_heading.find("./w:rPr/w:color", NS)
-    assert color_h is not None
-    assert color_h.attrib.get(f"{{{W_NS}}}val") == "000000"
-    sz_h = s_heading.find("./w:rPr/w:sz", NS)
-    assert sz_h is not None
-    assert sz_h.attrib.get(f"{{{W_NS}}}val") == "22"
-
-    s_toc1 = root.find("./w:style[@w:styleId='TOC1']", NS)
-    sz_1 = s_toc1.find("./w:rPr/w:sz", NS)
-    assert sz_1 is not None
-    assert sz_1.attrib.get(f"{{{W_NS}}}val") == "21"
+    en_root = ET.fromstring(f'<w:styles xmlns:w="{W_NS}">{toc_styles_fragment(TocStyle.EN, depth=1)}</w:styles>')
+    en_fonts = en_root.find("./w:style[@w:styleId='TOC1']/w:rPr/w:rFonts", NS)
+    assert en_fonts is not None
+    assert en_fonts.attrib.get(f"{{{W_NS}}}ascii") == "Times New Roman"
+    assert en_fonts.attrib.get(f"{{{W_NS}}}eastAsia") == "Times New Roman"

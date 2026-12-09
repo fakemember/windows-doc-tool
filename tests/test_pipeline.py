@@ -111,7 +111,13 @@ def _make_fake_runner(fail: bool = False) -> MagicMock:
     return runner
 
 
-def test_pipeline_run_mode_full(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize(
+    ("page_mode", "expected_update_fields"),
+    [(PageMode.DYNAMIC, True), (PageMode.STATIC_RESTART, False)],
+)
+def test_pipeline_run_mode_full(
+    tmp_path: Path, monkeypatch, page_mode: PageMode, expected_update_fields: bool
+):
     """测试 run 模式完整流程：RTF -> DOCX -> TOC -> PDF。"""
     src_rtf = tmp_path / "doc.rtf"
     src_rtf.write_text(r"{\rtf1\ansi Hello World}")
@@ -133,7 +139,7 @@ def test_pipeline_run_mode_full(tmp_path: Path, monkeypatch):
         out_dir=out_dir,
         make_docx=True,
         make_pdf=True,
-        toc=TocConfig(depth=1),
+        toc=TocConfig(depth=1, page_mode=page_mode),
     )
 
     events: list[PipelineEvent] = []
@@ -145,6 +151,7 @@ def test_pipeline_run_mode_full(tmp_path: Path, monkeypatch):
     assert Stage.PDF in stages
     terminal = [e for e in events if e.status != "running"]
     assert all(e.status == "ok" for e in terminal)
+    assert runner.convert.call_args.kwargs["update_fields"] is expected_update_fields
     # running 中间事件必须先于同阶段 ok 事件出现
     seq = [(e.stage, e.status) for e in events]
     for stage in (Stage.CONVERT, Stage.PDF):

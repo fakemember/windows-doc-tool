@@ -606,7 +606,7 @@ def split_pdf_by_outline(
     out_dir: Path | None = None,
     with_visual_toc: bool = True,
     max_pages: int = 150,
-    style: TocStyle = TocStyle.REGULATORY_LISTING,
+    style: TocStyle = TocStyle.ZH,
 ) -> list[SplitResult]:
     """主函数：按大纲与智能层级聚类装箱将超大 PDF 拆分为多个独立分卷。"""
     src_pdf = Path(src_pdf).resolve()

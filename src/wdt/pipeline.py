@@ -29,6 +29,7 @@ from wdt.toc.docx_stream_patcher import (
     TocReport,
     inject_toc,
 )
+from wdt.toc.page_calculator import PageMode
 from wdt.toc.zip_rewriter import _find_seven_zip
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,6 @@ class PipelineOptions:
     force: bool = False
     pages: tuple[int, int] | None = None  # 仅单文件 PDF 截取
     base_dir: Path | None = None  # 递归源基准目录，用于镜像相对路径
-    pdf_mode: Literal["fast", "strict"] = "fast"  # fast: 静态直出秒开级; strict: 申报对齐逐页校准
 
 
 def slice_pdf(src_pdf: Path, dst_pdf: Path, page_start: int, page_end: int) -> None:
@@ -251,7 +251,6 @@ def _run_pipeline_impl(
                 target=cur_target,  # type: ignore
                 progress_cb=_on_convert_progress,
                 should_cancel=should_cancel,
-                pdf_mode=options.pdf_mode,
             )
 
         return events
@@ -393,7 +392,7 @@ def _run_pipeline_impl(
                     target="pdf",
                     progress_cb=_on_pdf_progress,
                     should_cancel=should_cancel,
-                    pdf_mode=options.pdf_mode,
+                    update_fields=(options.toc.page_mode == PageMode.DYNAMIC),
                 )
 
         return events

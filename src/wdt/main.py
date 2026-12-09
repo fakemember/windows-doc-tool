@@ -114,12 +114,10 @@ def build_toc_config(
 ) -> TocConfig:
     """解析参数构造 TocConfig 对象。"""
     style_map = {
-        "classic": TocStyle.CLASSIC_DOT,
-        "modern": TocStyle.MODERN_ACCENT,
-        "regulatory": TocStyle.REGULATORY_LISTING,
-        "minimal": TocStyle.MINIMAL_CLEAN,
+        "zh": TocStyle.ZH,
+        "en": TocStyle.EN,
     }
-    style = style_map.get(style_str, TocStyle.CLASSIC_DOT)
+    style = style_map.get(style_str, TocStyle.ZH)
 
     pos_clean = position_str.strip().lower()
     bookmark_name: str | None = None
@@ -148,7 +146,7 @@ def build_toc_config(
     page_mode = mode_map.get(page_mode_str, PageMode.STATIC_RESTART)
 
     if title is None:
-        title_text = "目  录" if style == TocStyle.CLASSIC_DOT else "Table of Contents"
+        title_text = "目  录" if style == TocStyle.ZH else "Table of Contents"
     else:
         title_text = title
 
@@ -284,7 +282,6 @@ def cmd_convert(args: argparse.Namespace) -> int:
         force=args.force,
         pages=pages_range,
         base_dir=target_path if target_path.is_dir() else None,
-        pdf_mode=getattr(args, "pdf_mode", "fast"),
     )
 
     if pages_range is not None:
@@ -448,7 +445,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         toc=toc_config,
         force=args.force,
         base_dir=target_path if target_path.is_dir() else None,
-        pdf_mode=getattr(args, "pdf_mode", "fast"),
     )
 
     print(f"🔄 启动一体化流水线: 待处理 {len(files)} 个文档 (导出PDF: {args.pdf}, Word COM 引擎)...\n")
@@ -569,12 +565,6 @@ def build_parser() -> WdtArgumentParser:
         help="目标输出格式（默认 docx）",
     )
     sub_conv.add_argument("--pages", default=None, help="仅转换指定页码区间 A-B（仅限单文件）")
-    sub_conv.add_argument(
-        "--pdf-mode",
-        choices=["fast", "strict"],
-        default="fast",
-        help="PDF 导出模式: fast(极速审阅模式, 默认)|strict(申报严密对齐模式, Word 深度物理校准)",
-    )
     sub_conv.add_argument("-f", "--force", action="store_true", help="强制覆盖已存在的目标文件")
     sub_conv.set_defaults(func=cmd_convert)
 
@@ -583,9 +573,9 @@ def build_parser() -> WdtArgumentParser:
     sub_toc.add_argument("files", nargs="+", help="一个或多个待注入的 docx 文件")
     sub_toc.add_argument(
         "--style",
-        choices=["classic", "modern", "regulatory", "minimal"],
-        default="classic",
-        help="目录视觉样式（默认 classic）",
+        choices=["zh", "en"],
+        default="zh",
+        help="目录语言样式（默认 zh 中文，en 英文）",
     )
     sub_toc.add_argument(
         "--depth",
@@ -617,9 +607,9 @@ def build_parser() -> WdtArgumentParser:
     sub_run.add_argument("-o", "--outdir", default=None, help="指定输出目录")
     sub_run.add_argument(
         "--style",
-        choices=["classic", "modern", "regulatory", "minimal"],
-        default="classic",
-        help="目录视觉样式（默认 classic）",
+        choices=["zh", "en"],
+        default="zh",
+        help="目录语言样式（默认 zh 中文，en 英文）",
     )
     sub_run.add_argument(
         "--depth",
@@ -642,12 +632,6 @@ def build_parser() -> WdtArgumentParser:
     )
     sub_run.add_argument("--page-offset", type=int, default=0, help="页码偏移补偿量")
     sub_run.add_argument("--pdf", action="store_true", help="级联生成 PDF")
-    sub_run.add_argument(
-        "--pdf-mode",
-        choices=["fast", "strict"],
-        default="fast",
-        help="PDF 导出模式: fast(极速审阅模式, 默认)|strict(申报严密对齐模式, Word 深度物理校准)",
-    )
     sub_run.add_argument("-f", "--force", action="store_true", help="强制覆盖已存在的目标文件")
     sub_run.set_defaults(func=cmd_run)
 

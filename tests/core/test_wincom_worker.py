@@ -251,18 +251,23 @@ def test_export_pdf_com_parameters(tmp_path: Path):
         assert res.ok is True
         assert res.dst == dst_pdf
         assert dst_pdf.is_file()
-        assert story_mock.Fields.Update.called  # 验证导出前刷新 StoryRanges 动态域
+        story_mock.Fields.Update.assert_not_called()
 
         export_call = mock_doc.ExportAsFixedFormat.call_args
         assert export_call.kwargs["ExportFormat"] == wdExportFormatPDF
         assert export_call.kwargs["CreateBookmarks"] == wdExportCreateHeadingBookmarks
         assert export_call.kwargs["OptimizeFor"] == wdExportOptimizeForPrint
+        assert export_call.kwargs["DocStructureTags"] is False
 
         # create_bookmarks=False -> wdExportCreateNoBookmarks (0)
-        res2 = export_pdf_com(src_docx, dst_pdf, create_bookmarks=False, session=session)
+        res2 = export_pdf_com(
+            src_docx, dst_pdf, create_bookmarks=False, session=session, update_fields=True
+        )
         assert res2.ok is True
+        story_mock.Fields.Update.assert_called_once()
         export_call2 = mock_doc.ExportAsFixedFormat.call_args
         assert export_call2.kwargs["CreateBookmarks"] == wdExportCreateNoBookmarks
+        assert export_call2.kwargs["DocStructureTags"] is False
 
 
 # ---------------------------------------------------------------------------

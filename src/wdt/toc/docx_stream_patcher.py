@@ -24,12 +24,7 @@ from wdt.toc.heading_detector import (
     fix_heading_paragraph_bold,
 )
 from wdt.toc.page_calculator import PageMode, compute_pages
-from wdt.toc.styles_templates import (
-    HYPERLINK_STYLE_ID,
-    TocStyle,
-    toc_leader,
-    toc_styles_fragment,
-)
+from wdt.toc.styles_templates import HYPERLINK_STYLE_ID, TocStyle, toc_styles_fragment
 from wdt.toc.zip_rewriter import rewrite_zip
 
 # 默认目录每页约容纳 38 行（基准版心高 11187 twips = SAS landscape 正文节 11907 - 上 432 - 下 288，
@@ -49,7 +44,7 @@ class Position(Enum):
 
 @dataclass
 class TocConfig:
-    style: TocStyle = TocStyle.CLASSIC_DOT
+    style: TocStyle = TocStyle.ZH
     depth: int = 1                    # 1..3，超出忽略
     title: str = "Table of Contents"
     position: Position = Position.DOCUMENT_START
@@ -366,65 +361,30 @@ def _build_toc_entry_xml(
     escaped_title = html.escape(heading.text)
 
     # 导线设置
-    tab_pr = f'<w:tabs><w:tab w:val="right" w:leader="{toc_leader(style)}" w:pos="{tab_pos}"/></w:tabs>'
+    tab_pr = f'<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{tab_pos}"/></w:tabs>'
 
     # 标题字体与颜色
-    if style == TocStyle.MODERN_ACCENT:
-        fonts_xml = _format_rfonts("Calibri", "微软雅黑", "Calibri", body_font)
-        if level == 1:
-            title_rpr = (
-                '<w:rPr>'
-                f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
-                f'{fonts_xml}'
-                '<w:b/><w:color w:val="1F4E79"/><w:noProof/>'
-                '</w:rPr>'
-            )
-        else:
-            title_rpr = (
-                '<w:rPr>'
-                f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
-                f'{fonts_xml}'
-                '<w:color w:val="262626"/><w:noProof/>'
-                '</w:rPr>'
-            )
-    elif style == TocStyle.REGULATORY_LISTING:
+    if style == TocStyle.ZH:
         fonts_xml = _format_rfonts("Times New Roman", "宋体", "Times New Roman", body_font)
-        bold_tag = "<w:b/><w:bCs/>" if level == 1 else ""
-        title_rpr = (
-            '<w:rPr>'
-            f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
-            f'{fonts_xml}'
-            f'{bold_tag}'
-            '<w:color w:val="000000"/><w:noProof/>'
-            '</w:rPr>'
-        )
-    elif style == TocStyle.CLASSIC_DOT:
-        fonts_xml = _format_rfonts("Times New Roman", "宋体", "Times New Roman", body_font)
-        bold_tag = "<w:b/><w:bCs/>" if level == 1 else ""
-        title_rpr = (
-            '<w:rPr>'
-            f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
-            f'{fonts_xml}'
-            f'{bold_tag}'
-            '<w:color w:val="111827"/><w:noProof/>'
-            '</w:rPr>'
-        )
-    else:  # MINIMAL_CLEAN
-        fonts_xml = _format_rfonts("Arial", "微软雅黑", "Arial", body_font)
-        title_rpr = (
-            '<w:rPr>'
-            f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
-            f'{fonts_xml}'
-            '<w:color w:val="333333"/><w:noProof/>'
-            '</w:rPr>'
-        )
+    else:
+        fonts_xml = _format_rfonts("Times New Roman", "Times New Roman", "Times New Roman", body_font)
+
+    bold_tag = "<w:b/><w:bCs/>" if level == 1 else ""
+    title_rpr = (
+        '<w:rPr>'
+        f'<w:rStyle w:val="{HYPERLINK_STYLE_ID}"/>'
+        f'{fonts_xml}'
+        f'{bold_tag}'
+        '<w:color w:val="000000"/><w:noProof/>'
+        '</w:rPr>'
+    )
 
     # 页码字体样式（支持 body_font 覆盖）
-    page_font_frag = _format_rfonts("Times New Roman", "宋体", "Times New Roman", body_font) if body_font else ""
-    if style == TocStyle.MINIMAL_CLEAN:
-        page_rpr = f'<w:rPr>{page_font_frag}<w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="7F7F7F"/><w:noProof/></w:rPr>'
+    if style == TocStyle.ZH:
+        page_font_frag = _format_rfonts("Times New Roman", "宋体", "Times New Roman", body_font) if body_font else ""
     else:
-        page_rpr = f'<w:rPr>{page_font_frag}<w:noProof/></w:rPr>'
+        page_font_frag = _format_rfonts("Times New Roman", "Times New Roman", "Times New Roman", body_font) if body_font else ""
+    page_rpr = f'<w:rPr>{page_font_frag}<w:noProof/></w:rPr>'
 
     page_str = str(page_num) if page_num is not None else ""
 

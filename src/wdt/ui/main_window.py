@@ -443,41 +443,6 @@ class MainWindow(QMainWindow):
         grid.addWidget(self.chk_force, 2, 0, 1, 2)
         layout.addLayout(grid)
 
-        # PDF 模式选择区
-        self.pdf_mode_box = QFrame(card)
-        self.pdf_mode_box.setObjectName("pdfModeBox")
-        self.pdf_mode_box.setStyleSheet(
-            "QFrame#pdfModeBox { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; }"
-        )
-        pdf_mode_layout = QVBoxLayout(self.pdf_mode_box)
-        pdf_mode_layout.setContentsMargins(8, 6, 8, 6)
-        pdf_mode_layout.setSpacing(4)
-
-        mode_header = QLabel("PDF 导出速度与质量：", self.pdf_mode_box)
-        mode_header.setStyleSheet("font-size: 11px; font-weight: 600; color: #475569;")
-        pdf_mode_layout.addWidget(mode_header)
-
-        mode_btn_layout = QHBoxLayout()
-        mode_btn_layout.setSpacing(16)
-
-        self.radio_pdf_fast = QRadioButton("⚡ 极速模式 (日常审阅·推荐)", self.pdf_mode_box)
-        self.radio_pdf_fast.setChecked(True)
-        self.radio_pdf_fast.setToolTip("基于当前版面直接快速输出，适合绝大部分日常查看，速度最快。")
-
-        self.radio_pdf_strict = QRadioButton("🛡️ 精确模式 (申报提交级)", self.pdf_mode_box)
-        self.radio_pdf_strict.setToolTip("Word 逐页物理排版校准，大表格跨页对齐更严谨，耗时稍长。")
-
-        self.pdf_mode_group = QButtonGroup(self)
-        self.pdf_mode_group.addButton(self.radio_pdf_fast, 1)
-        self.pdf_mode_group.addButton(self.radio_pdf_strict, 2)
-
-        mode_btn_layout.addWidget(self.radio_pdf_fast)
-        mode_btn_layout.addWidget(self.radio_pdf_strict)
-        pdf_mode_layout.addLayout(mode_btn_layout)
-
-        layout.addWidget(self.pdf_mode_box)
-        self.chk_pdf.toggled.connect(self.pdf_mode_box.setVisible)
-
         return card
 
     def _build_toc_settings_card(self, parent: QWidget) -> QFrame:
@@ -504,27 +469,21 @@ class MainWindow(QMainWindow):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(10)
 
-        # 4 款样式卡片
+        # 2 款标准样式卡片（中文 / 英文）
         cards_grid = QGridLayout()
         cards_grid.setContentsMargins(0, 0, 0, 0)
         cards_grid.setSpacing(8)
 
-        self.card_classic = StyleCardWidget(TocStyle.CLASSIC_DOT, "经典点线 (默认推荐)", self.toc_body_widget)
-        self.card_modern = StyleCardWidget(TocStyle.MODERN_ACCENT, "现代商务", self.toc_body_widget)
-        self.card_regulatory = StyleCardWidget(TocStyle.REGULATORY_LISTING, "紧凑汇编", self.toc_body_widget)
-        self.card_minimal = StyleCardWidget(TocStyle.MINIMAL_CLEAN, "极简纯净", self.toc_body_widget)
+        self.card_zh = StyleCardWidget(TocStyle.ZH, "中文规范 (默认)", self.toc_body_widget)
+        self.card_en = StyleCardWidget(TocStyle.EN, "英文规范", self.toc_body_widget)
 
         self.style_group = QButtonGroup(self)
-        self.style_group.addButton(self.card_classic.radio, 1)
-        self.style_group.addButton(self.card_modern.radio, 2)
-        self.style_group.addButton(self.card_regulatory.radio, 3)
-        self.style_group.addButton(self.card_minimal.radio, 4)
-        self.card_classic.setChecked(True)
+        self.style_group.addButton(self.card_zh.radio, 1)
+        self.style_group.addButton(self.card_en.radio, 2)
+        self.card_zh.setChecked(True)
 
-        cards_grid.addWidget(self.card_classic, 0, 0)
-        cards_grid.addWidget(self.card_modern, 0, 1)
-        cards_grid.addWidget(self.card_regulatory, 1, 0)
-        cards_grid.addWidget(self.card_minimal, 1, 1)
+        cards_grid.addWidget(self.card_zh, 0, 0)
+        cards_grid.addWidget(self.card_en, 0, 1)
         body_layout.addLayout(cards_grid)
 
         # 常用直观参数（仅保留最核心的：目录标题和收集层级）
@@ -535,6 +494,7 @@ class MainWindow(QMainWindow):
         params_grid.addWidget(self._form_label("目录标题文案"), 0, 0)
         self.edit_toc_title = QLineEdit("目  录", self.toc_body_widget)
         params_grid.addWidget(self.edit_toc_title, 1, 0)
+        self.style_group.idToggled.connect(self._on_style_toggled)
 
         params_grid.addWidget(self._form_label("标题收集层级"), 0, 1)
         self.combo_depth = QComboBox(self.toc_body_widget)
@@ -813,22 +773,23 @@ class MainWindow(QMainWindow):
         self._refresh_file_count()
         self.status_bar.showMessage(f"已加载 {len(self.files_list)} 个待交付文档")
 
+    def _on_style_toggled(self, btn_id: int, checked: bool) -> None:
+        if not checked:
+            return
+        cur = self.edit_toc_title.text().strip()
+        if cur in ("", "目  录", "目 录", "Table of Contents"):
+            self.edit_toc_title.setText("目  录" if btn_id == 1 else "Table of Contents")
+
     def get_pipeline_options(self) -> PipelineOptions:
         """从当前 UI 状态提炼交付导向的 PipelineOptions 对象。"""
         outdir_text = self.edit_outdir.text().strip()
         out_dir = Path(outdir_text) if outdir_text else None
 
-        style = TocStyle.CLASSIC_DOT
-        checked_style_id = self.style_group.checkedId()
-        if checked_style_id == 2:
-            style = TocStyle.MODERN_ACCENT
-        elif checked_style_id == 3:
-            style = TocStyle.REGULATORY_LISTING
-        elif checked_style_id == 4:
-            style = TocStyle.MINIMAL_CLEAN
+        style = TocStyle.EN if self.style_group.checkedId() == 2 else TocStyle.ZH
 
         depth = self.combo_depth.currentIndex() + 1
-        toc_title = self.edit_toc_title.text().strip() or "目  录"
+        default_title = "目  录" if style == TocStyle.ZH else "Table of Contents"
+        toc_title = self.edit_toc_title.text().strip() or default_title
 
         pos_idx = self.combo_position.currentIndex()
         pos_map = {
@@ -868,10 +829,6 @@ class MainWindow(QMainWindow):
         else:
             mode = "run"
 
-        pdf_mode: Literal["fast", "strict"] = (
-            "strict" if self.radio_pdf_strict.isChecked() else "fast"
-        )
-
         return PipelineOptions(
             mode=mode,  # type: ignore[arg-type]
             out_dir=out_dir,
@@ -879,7 +836,6 @@ class MainWindow(QMainWindow):
             make_pdf=make_pdf,
             toc=toc_config,
             force=self.chk_force.isChecked(),
-            pdf_mode=pdf_mode,
         )
 
     def _set_running_state(self, running: bool) -> None:

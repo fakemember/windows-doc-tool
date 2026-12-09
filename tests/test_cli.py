@@ -65,7 +65,7 @@ def test_toc_e2e(tmp_path: Path):
         ],
     )
 
-    ret = main(["toc", str(doc_path), "--style", "modern", "--depth", "2"])
+    ret = main(["toc", str(doc_path), "--style", "en", "--depth", "2"])
     assert ret == 0
 
     # 1. 断言 .bak 备份文件生成

@@ -656,15 +656,16 @@ def export_pdf_com(
     create_bookmarks: bool = True,
     timeout_sec: int = WINCOM_DEFAULT_TIMEOUT_SEC,
     session: WordSession | None = None,
-    doc_structure_tags: bool = True,
+    doc_structure_tags: bool = False,
     optimize_for_on_screen: bool = False,
-    update_fields: bool = True,
+    update_fields: bool = False,
 ) -> FileResult:
     """使用 Word COM ExportAsFixedFormat 导出高保真 PDF。
 
     - create_bookmarks=True 时设置 wdExportCreateHeadingBookmarks (1)，生成标题书签；
-    - update_fields=True (strict申报对齐模式)：执行全量 StoryRanges 与 TablesOfContents 域更新，确保导出的 PDF 页码绝对准确；
-    - update_fields=False (fast极速审阅模式)：跳过 Word 域深度重排，直接按当前 DOCX 静态版面快速输出，节省 60%+ 耗时；
+    - update_fields=True：执行全量 StoryRanges 与 TablesOfContents 域更新，确保动态目录页码准确；
+    - update_fields=False：跳过域刷新，直接按当前 DOCX 版面输出；
+    - doc_structure_tags=False：默认不生成无障碍结构标签树，减小 PDF 体积；
     - 支持超时守护。
     """
     if not is_wincom_supported():
@@ -707,7 +708,7 @@ def export_pdf_com(
         if tmp_dst.exists():
             tmp_dst.unlink(missing_ok=True)
 
-        # 仅在 strict 模式下刷新文档域代码与原生 TOC 目录对象
+        # 仅动态目录导出时刷新文档域代码与原生 TOC 目录对象
         if update_fields:
             _update_document_fields_and_tocs(doc)
 
@@ -823,7 +824,7 @@ class WincomRunner:
         target: Literal["docx", "pdf"],
         progress_cb: Callable[[int, int, FileResult], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
-        pdf_mode: Literal["fast", "strict"] = "fast",
+        update_fields: bool = False,
     ) -> list[FileResult]:
         """按顺序串行转换文档列表。
 
@@ -888,7 +889,7 @@ class WincomRunner:
                         create_bookmarks=True,
                         timeout_sec=self.timeout_sec,
                         session=session,
-                        update_fields=(pdf_mode == "strict"),
+                        update_fields=update_fields,
                     )
                 else:
                     res = convert_file_com(

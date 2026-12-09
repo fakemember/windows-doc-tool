@@ -84,7 +84,7 @@ class PdfSplitWorker(QThread):
             from wdt.core.pdf_splitter import split_pdf_by_outline
             from wdt.toc.styles_templates import TocStyle
 
-            use_style = self.style or TocStyle.REGULATORY_LISTING
+            use_style = self.style or TocStyle.ZH
             self.progress_signal.emit(0, 100, f"正在解析大纲并切分: {self.pdf_path.name}")
             results = split_pdf_by_outline(
                 src_pdf=self.pdf_path,

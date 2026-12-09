@@ -3,7 +3,7 @@ TOC 样式缩略图与高清预览模块。
 
 特性：
 1. 采用 High-DPI 2x 超采样渲染矢量页面，确保在 Windows 缩放 (125%/150%/200%) 下极致细腻锐利；
-2. 真实呈现 4 套样式排版特征（申报密集点线、现代海蓝饰条、经典学术双端、极简无导线）；
+2. 真实呈现中文 / 英文两套标准目录样式排版特征；
 3. 提供 PreviewDialog，支持双击/点击放大镜弹出 1:1 A4 比例高保真大图审阅。
 """
 
@@ -75,46 +75,46 @@ def draw_style_preview(
     painter.drawRoundedRect(QRectF(2, 2, width - 4, 18), 5, 5)
 
     # 样式参数映射
-    if style == TocStyle.REGULATORY_LISTING:
+    if style == TocStyle.ZH:
         title_text = "目    录"
-        sub_text = "TABLE OF CONTENTS (CLINICAL TFL)"
-        accent_color = QColor("#000000")
+        sub_text = "CHINESE CLINICAL REPORT"
         title_font_name = "SimSun"
         item_font_name = "Times New Roman"
-        dot_style = "dense"
-        page_color = QColor("#000000")
-        has_bar = False
-        align_center = True
-    elif style == TocStyle.MODERN_ACCENT:
-        title_text = "目录"
-        sub_text = "CONTENTS & OVERVIEW"
-        accent_color = QColor("#1F4E79")
-        title_font_name = "Microsoft YaHei"
-        item_font_name = "Calibri"
-        dot_style = "sparse"
-        page_color = QColor("#1F4E79")
-        has_bar = True
-        align_center = False
-    elif style == TocStyle.CLASSIC_DOT:
-        title_text = "目    录"
-        sub_text = "TABLE OF CONTENTS"
-        accent_color = QColor("#111827")
-        title_font_name = "SimSun"
+        items = [
+            (0, "14.1 人口学及基线特征", "1"),
+            (1, "14.1.1 受试者分布与入组情况", "3"),
+            (1, "14.1.2 人口学基线描述性统计", "12"),
+            (0, "14.2 安全性评价汇总", "25"),
+            (1, "14.2.1 治疗期间不良事件 (TEAE)", "28"),
+        ]
+        if is_large:
+            items.extend([
+                (2, "14.2.1.1 导致停药的不良事件", "35"),
+                (0, "14.3 疗效终点分析", "42"),
+            ])
+    else:  # TocStyle.EN
+        title_text = "Table of Contents"
+        sub_text = "ENGLISH eCTD / FDA SUBMISSION"
+        title_font_name = "Times New Roman"
         item_font_name = "Times New Roman"
-        dot_style = "dot"
-        page_color = QColor("#111827")
-        has_bar = False
-        align_center = True
-    else:  # MINIMAL_CLEAN
-        title_text = "Contents"
-        sub_text = "DOCUMENT INDEX"
-        accent_color = QColor("#334155")
-        title_font_name = "Microsoft YaHei"
-        item_font_name = "Arial"
-        dot_style = "none"
-        page_color = QColor("#64748B")
-        has_bar = False
-        align_center = False
+        items = [
+            (0, "14.1 Demographic Data", "1"),
+            (1, "14.1.1 Subject Disposition", "3"),
+            (1, "14.1.2 Baseline Characteristics", "12"),
+            (0, "14.2 Safety Evaluation", "25"),
+            (1, "14.2.1 Summary of Adverse Events", "28"),
+        ]
+        if is_large:
+            items.extend([
+                (2, "14.2.1.1 Serious Adverse Events", "35"),
+                (0, "14.3 Efficacy Endpoints", "42"),
+            ])
+
+    accent_color = QColor("#000000")
+    page_color = QColor("#000000")
+    dot_style = "dot"
+    has_bar = False
+    align_center = True
 
     # 1. 标题渲染
     font_sz = 11 if not is_large else 14
@@ -142,20 +142,7 @@ def draw_style_preview(
         painter.setPen(QPen(QColor("#E2E8F0"), 0.8))
         painter.drawLine(14, 54, width - 14, 54)
 
-    # 2. 模拟目录项数据
-    items = [
-        (0, "1 研究概述与设计 (Study Overview)", "1"),
-        (1, "1.1 受试者入组与人口学基线特征", "3"),
-        (1, "1.2 给药合规性与暴露量统计", "12"),
-        (0, "2 安全性汇总 (Safety Evaluation)", "25"),
-        (1, "2.1 不良事件及严重不良反应列表", "28"),
-    ]
-    if is_large:
-        items.extend([
-            (2, "2.1.1 导致停药的不良事件", "35"),
-            (0, "3 疗效终点分析 (Efficacy Endpoints)", "42"),
-        ])
-
+    # 2. 模拟目录项数据（已按中/英文样式在上方生成）
     base_y = 60
     row_h = 16 if not is_large else 22
 
@@ -170,12 +157,7 @@ def draw_style_preview(
         item_font = QFont(item_font_name, 7.5 if not is_large else 10, weight)
         painter.setFont(item_font)
 
-        if is_level_1 and style == TocStyle.MODERN_ACCENT:
-            item_color = accent_color
-        elif is_level_1 and style == TocStyle.REGULATORY_LISTING:
-            item_color = QColor("#000000")
-        else:
-            item_color = QColor("#1E293B")
+        item_color = QColor("#000000") if is_level_1 else QColor("#1E293B")
         painter.setPen(item_color)
 
         indent_px = 14 + (indent_level * 12)

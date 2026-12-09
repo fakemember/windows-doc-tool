@@ -17,7 +17,7 @@ from wdt.core.wincom_worker import (
     export_pdf_com,
     is_wincom_supported,
 )
-from wdt.toc.styles_templates import TocStyle, toc_leader, toc_styles_fragment
+from wdt.toc.styles_templates import TocStyle, toc_styles_fragment
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ def _get_styles_xml(style: TocStyle) -> str:
 
 def create_toc_pages_batch(
     pages: Sequence[Sequence[tuple[str, int, int]]],
-    style: TocStyle = TocStyle.REGULATORY_LISTING,
+    style: TocStyle = TocStyle.ZH,
 ) -> list[bytes]:
     """批量生成所有分卷目录页 PDF 字节流。
 
@@ -128,10 +128,8 @@ def create_toc_pages_batch(
 
     styles_xml = _get_styles_xml(style)
     tab_pos = 9026  # A4 可用宽度制表位
-    tab_xml = (
-        f'<w:tabs><w:tab w:val="right" w:leader="{toc_leader(style)}" '
-        f'w:pos="{tab_pos}"/></w:tabs>'
-    )
+    tab_xml = f'<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{tab_pos}"/></w:tabs>'
+    heading_text = "目    录" if style == TocStyle.ZH else "Table of Contents"
     max_items = 24
 
     results: list[bytes] = [b""] * len(pages)
@@ -143,7 +141,7 @@ def create_toc_pages_batch(
         docx_pdf_pairs = []
 
         for idx, items in enumerate(pages):
-            paragraphs = [{"text": "目    录", "pstyle": "TOC"}]
+            paragraphs = [{"text": heading_text, "pstyle": "TOC"}]
 
             if len(items) > max_items:
                 logger.warning(
