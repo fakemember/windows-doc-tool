@@ -136,9 +136,20 @@ def detect_placeholder_pages(reader: PdfReader, max_check: int = 5) -> set[int]:
     return placeholder_pages
 
 
+def resolve_layout(reader: PdfReader) -> tuple[list[TocNode], set[int]]:
+    """一次性解析大纲与需剔除的前部占位/打印目录页，避免重复抽取文本。"""
+    placeholders = detect_placeholder_pages(reader)
+    outline_tree, printed_toc_pages = resolve_outline(reader)
+    placeholders |= printed_toc_pages
+    return outline_tree, placeholders
+
+
 def plan_volume_splits(
     reader: PdfReader,
     max_pages_per_volume: int = 150,
+    *,
+    outline_tree: list[TocNode] | None = None,
+    placeholders: set[int] | None = None,
 ) -> list[SplitVolume]:
     """自适应大纲聚类装箱算法 (Tree Bin-Packing)。
 
@@ -154,10 +165,8 @@ def plan_volume_splits(
     if total_pages == 0:
         return []
 
-    placeholders = detect_placeholder_pages(reader)
-
-    outline_tree, printed_toc_pages = resolve_outline(reader)
-    placeholders |= printed_toc_pages
+    if outline_tree is None or placeholders is None:
+        outline_tree, placeholders = resolve_layout(reader)
     if not outline_tree:
         chunk_size = max_pages_per_volume
         content_pages = [p for p in range(total_pages) if p not in placeholders]
@@ -436,7 +445,6 @@ def _volume_toc_items(vol: SplitVolume) -> list[tuple[str, int, int]]:
 
 def generate_toc_pdf_page(
     volume: SplitVolume,
-    all_volumes: list[SplitVolume],
     page_width: float = 595.276,  # A4 width in pt
     page_height: float = 841.890,  # A4 height in pt
     items_override: list[tuple[str, int, int]] | None = None,
@@ -448,7 +456,7 @@ def generate_toc_pdf_page(
     支持在任何标准 PDF 查看器（Acrobat, Edge, Chrome, Preview）中完美渲染中文字符。
     """
     items_to_draw: list[tuple[str, int, int]] = (
-        items_override if items_override is not None else _volume_toc_items(volume)[:25]
+        items_override if items_override is not None else _volume_toc_items(volume)
     )
 
     content_lines: list[str] = []
@@ -468,11 +476,10 @@ def generate_toc_pdf_page(
 
     # 2. 渲染目录条目
     y = page_height - 105
-    max_items = 25
     line_height = 22.0
     right_margin = page_width - 40
 
-    for idx, (title, rel_p, lvl) in enumerate(items_to_draw[:max_items]):
+    for idx, (title, rel_p, lvl) in enumerate(items_to_draw):
         indent = 40 + (min(3, lvl) - 1) * 14
         p_str = str(rel_p)
 
@@ -610,17 +617,20 @@ def split_pdf_by_outline(
     if total_pages == 0:
         return []
 
-    # 自适应聚类规划分卷
-    volumes = plan_volume_splits(reader, max_pages_per_volume=max_pages)
+    # 一次性解析大纲与占位页，供分卷规划与后续组装复用
+    outline_tree, placeholders = resolve_layout(reader)
+    volumes = plan_volume_splits(
+        reader,
+        max_pages_per_volume=max_pages,
+        outline_tree=outline_tree,
+        placeholders=placeholders,
+    )
     if not volumes:
         return []
 
-    _, printed_toc_pages = resolve_outline(reader)
-    placeholders = detect_placeholder_pages(reader) | printed_toc_pages
-
     # 预先批量构建各分卷的高保真 Word COM 中文目录页。
     # 目录页为纯目录（仅标题+点线条目，无卷信息/页脚等附加内容）；
-    # 条目超过单页容量 (24) 时自动分页，绝不丢弃条目。
+    # 条目超过单页容量时自动分页，绝不丢弃条目。
     _TOC_ITEMS_PER_PAGE = 24
     vol_toc_items: list[list[list[tuple[str, int, int]]]] = []  # 卷 -> 页 -> 条目
     toc_pdf_bytes_list: list[bytes] = []  # 平铺：与 toc_specs 一一对应
@@ -675,7 +685,7 @@ def split_pdf_by_outline(
                         toc_bytes = b""
                 if not toc_bytes:
                     toc_bytes = generate_toc_pdf_page(
-                        vol, volumes,
+                        vol,
                         page_width=p_width, page_height=p_height,
                         items_override=page_items or None,
                     )

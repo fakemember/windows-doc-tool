@@ -1,26 +1,29 @@
 """
 DOCX 字节流注入器：TOC 目录注入引擎主入口。
-纯 Python 字节流切片、旧目录自动剥离、书签全局避让、分节页码重启/实测锚点、4 样式注入及原子写回。
+纯 Python 字节流切片、旧目录自动剥离、书签全局避让、分节页码重启、4 样式注入及原子写回。
 """
 
 from __future__ import annotations
 
 import html
+import logging
 import math
 import re
 import shutil
 import time
-import uuid
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import zipfile
 
 from wdt.toc.existing_toc_stripper import strip_existing_toc
-from wdt.toc.heading_detector import Heading, detect_headings
+from wdt.toc.heading_detector import (
+    Heading,
+    detect_headings,
+    fix_heading_paragraph_bold,
+)
 from wdt.toc.page_calculator import PageMode, compute_pages
-from wdt.toc.page_measurer import build_heading_anchor_xml, build_sentinel_xml
 from wdt.toc.styles_templates import HYPERLINK_STYLE_ID, TocStyle, toc_styles_fragment
 from wdt.toc.zip_rewriter import rewrite_zip
 
@@ -28,6 +31,8 @@ from wdt.toc.zip_rewriter import rewrite_zip
 # Times New Roman 9-10pt、紧凑行距，已实测验证；其余版式由 _toc_lines_per_page 按版心高等比换算）
 # 真实场景中，如遇多行标题折行或宽行距，可由调用方传入 explicit page_offset 进行覆写
 TOC_LINES_PER_PAGE_DEFAULT = 38
+
+logger = logging.getLogger(__name__)
 
 
 class Position(Enum):
@@ -55,9 +60,6 @@ class TocReport:
     pages: list[int]
     backup_path: Path | None
     elapsed: float
-    bookmark_names: list[str] = field(default_factory=list)
-    heading_texts: list[str] = field(default_factory=list)
-    sentinel: str = ""
 
 
 @dataclass
@@ -570,7 +572,7 @@ def inject_toc(
     # 版心宽度，保留 120 dxa (~6pt) 安全边界以防极端字体触顶换行
     right_tab_pos = max(1000, pg_w - pg_left - pg_right - 120)
 
-    # 8. 计算页码（STATIC_MEASURED 模式先置占位 0，同时准备 break-count 兜底页码）
+    # 8. 计算页码
     # 在 STATIC_CONTINUOUS 模式下，预估目录物理占用页数（默认每页约 38 行，最少 1 页）
     calc_offset = config.page_offset
     if config.page_mode == PageMode.STATIC_CONTINUOUS:
@@ -579,22 +581,17 @@ def inject_toc(
             toc_lines = len(valid_headings) + (1 if (has_own_title and config.title) else 0)
             calc_offset = max(1, math.ceil(toc_lines / _toc_lines_per_page(sect_template)))
         else:
-            import logging
-            logging.getLogger("wdt.toc").info(
+            logger.info(
                 "STATIC_CONTINUOUS 模式下检测到用户指定 page_offset=%d，将跳过按行数自动估算", calc_offset
             )
 
-    break_count_pages = compute_pages(
+    pages = compute_pages(
         doc_bytes=doc_bytes,
         heading_positions=[(h.p_start, h.p_end) for h in valid_headings],
         insert_pos=insert_pos,
-        mode=config.page_mode if config.page_mode != PageMode.STATIC_MEASURED else PageMode.STATIC_RESTART,
+        mode=config.page_mode,
         page_offset=calc_offset,
     )
-    if config.page_mode == PageMode.STATIC_MEASURED:
-        pages = [0] * len(valid_headings)
-    else:
-        pages = break_count_pages
 
     # 9. 生成 TOC 目录主体 XML
     toc_xml_parts: list[str] = []
@@ -631,54 +628,21 @@ def inject_toc(
             )
             toc_xml_parts.append(entry_xml)
 
-    # 10. 分节与前哨标记处理
-    # STATIC_CONTINUOUS、STATIC_RESTART、STATIC_MEASURED 与 DYNAMIC 均在目录节后注入独立分节符，
+    # 10. 分节处理：STATIC_CONTINUOUS、STATIC_RESTART 与 DYNAMIC 在目录节后注入独立分节符，
     # 隔离目录与正文版式
-    if config.page_mode in (PageMode.STATIC_CONTINUOUS, PageMode.STATIC_RESTART, PageMode.STATIC_MEASURED, PageMode.DYNAMIC):
+    if config.page_mode in (PageMode.STATIC_CONTINUOUS, PageMode.STATIC_RESTART, PageMode.DYNAMIC):
         toc_sect_p = f"<w:p><w:pPr>{sect_template}</w:pPr></w:p>"
         toc_xml_parts.append(toc_sect_p)
-
-    sentinel_uuid = uuid.uuid4().hex[:8]
-    if config.page_mode == PageMode.STATIC_MEASURED:
-        sentinel_p = build_sentinel_xml(sentinel_uuid)
-        toc_xml_parts.append(sentinel_p)
 
     toc_replacement_bytes = "".join(toc_xml_parts).encode("utf-8")
     if reuse_title is not None:
         # 复用模板标题页：标题段（已剥除 sectPr）置前，目录条目与收尾分节空段落紧随其后
         toc_replacement_bytes = reuse_title[3] + toc_replacement_bytes
 
-    # 11. 正文标题书签/隐藏锚点注入与正文 sectPr 改造规划
-    replacements_list: list[tuple[int, int, bytes]] = []
-
-    # 目录插入点
-    replacements_list.append((replace_start, replace_end, toc_replacement_bytes))
-
-    # 各标题段落书签及隐藏锚点注入
-    for i, heading in enumerate(valid_headings):
-        bm_id, bm_name = bm_assignments[i]
-        orig_p_bytes = doc_bytes[heading.p_start : heading.p_end]
-
-        bm_start_bytes = f'<w:bookmarkStart w:id="{bm_id}" w:name="{bm_name}"/>'.encode("utf-8")
-        if config.page_mode == PageMode.STATIC_MEASURED:
-            anchor_xml = build_heading_anchor_xml(i)
-            bm_start_bytes = bm_start_bytes + anchor_xml.encode("utf-8")
-
-        bm_end_bytes = f'<w:bookmarkEnd w:id="{bm_id}"/>'.encode("utf-8")
-
-        if b"</w:pPr>" in orig_p_bytes:
-            new_p_bytes = orig_p_bytes.replace(b"</w:pPr>", b"</w:pPr>" + bm_start_bytes, 1)
-        else:
-            m_tag = re.match(rb"<w:p\b[^>]*>", orig_p_bytes)
-            assert m_tag is not None
-            pos_end_tag = m_tag.end()
-            new_p_bytes = orig_p_bytes[:pos_end_tag] + bm_start_bytes + orig_p_bytes[pos_end_tag:]
-
-        new_p_bytes = new_p_bytes[:-6] + bm_end_bytes + b"</w:p>"
-        replacements_list.append((heading.p_start, heading.p_end, new_p_bytes))
-
-    # 正文首个分节符添加/修改 pgNumType start="1"
-    if config.page_mode in (PageMode.STATIC_RESTART, PageMode.STATIC_MEASURED, PageMode.DYNAMIC) and sect_matches:
+    # 11. 正文 sectPr 改造规划（提前计算；若落在标题段落内部，将合并进标题替换，
+    #     避免独立替换区间被标题替换覆盖而静默丢失页码策略）。
+    sect_edit: tuple[int, int, bytes] | None = None
+    if config.page_mode in (PageMode.STATIC_RESTART, PageMode.DYNAMIC) and sect_matches:
         sect_bytes = target_sect.group(0)
         sect_str = sect_bytes.decode("utf-8", errors="replace")
 
@@ -695,9 +659,7 @@ def inject_toc(
             idx = m_open.end()
             new_sect_str = sect_str[:idx] + '<w:pgNumType w:start="1"/>' + sect_str[idx:]
 
-        replacements_list.append(
-            (target_sect.start(), target_sect.end(), new_sect_str.encode("utf-8"))
-        )
+        sect_edit = (target_sect.start(), target_sect.end(), new_sect_str.encode("utf-8"))
     elif config.page_mode == PageMode.STATIC_CONTINUOUS and sect_matches:
         # CONTINUOUS 模式下，正文节绝不能带 w:start（否则会重新从 1 开始编号造成末页 299/302）
         # 若源文档或之前处理残留了 w:pgNumType / w:start，必须予以彻底剥除
@@ -708,17 +670,60 @@ def inject_toc(
             new_sect_str = re.sub(r'\s*w:start="[^"]*"', '', sect_str)
             new_sect_str = re.sub(r'<w:pgNumType\s*/>', '', new_sect_str)
             if new_sect_str != sect_str:
-                replacements_list.append(
-                    (target_sect.start(), target_sect.end(), new_sect_str.encode("utf-8"))
-                )
+                sect_edit = (target_sect.start(), target_sect.end(), new_sect_str.encode("utf-8"))
 
-    # 12. 排序并组装新 document.xml
+    # 12. 正文标题书签/隐藏锚点注入
+    replacements_list: list[tuple[int, int, bytes]] = []
+
+    # 目录插入点
+    replacements_list.append((replace_start, replace_end, toc_replacement_bytes))
+
+    # 各标题段落书签及隐藏锚点注入
+    for i, heading in enumerate(valid_headings):
+        bm_id, bm_name = bm_assignments[i]
+        orig_p_bytes = doc_bytes[heading.p_start : heading.p_end]
+
+        # 分节符位于该标题段落内部时，先内联应用 pgNumType 改造
+        if (
+            sect_edit is not None
+            and heading.p_start <= sect_edit[0]
+            and sect_edit[1] <= heading.p_end
+        ):
+            s_off = sect_edit[0] - heading.p_start
+            e_off = sect_edit[1] - heading.p_start
+            orig_p_bytes = orig_p_bytes[:s_off] + sect_edit[2] + orig_p_bytes[e_off:]
+            sect_edit = None
+
+        bm_start_bytes = f'<w:bookmarkStart w:id="{bm_id}" w:name="{bm_name}"/>'.encode("utf-8")
+        bm_end_bytes = f'<w:bookmarkEnd w:id="{bm_id}"/>'.encode("utf-8")
+
+        # 修复 RTF 转 DOCX 导致的标题粗体丢失问题（仅针对受污染段落）
+        orig_p_bytes = fix_heading_paragraph_bold(orig_p_bytes)
+
+        if b"</w:pPr>" in orig_p_bytes:
+            new_p_bytes = orig_p_bytes.replace(b"</w:pPr>", b"</w:pPr>" + bm_start_bytes, 1)
+        else:
+            m_tag = re.match(rb"<w:p\b[^>]*>", orig_p_bytes)
+            assert m_tag is not None
+            pos_end_tag = m_tag.end()
+            new_p_bytes = orig_p_bytes[:pos_end_tag] + bm_start_bytes + orig_p_bytes[pos_end_tag:]
+
+        new_p_bytes = new_p_bytes[:-6] + bm_end_bytes + b"</w:p>"
+        replacements_list.append((heading.p_start, heading.p_end, new_p_bytes))
+
+    if sect_edit is not None:
+        replacements_list.append(sect_edit)
+
+    # 13. 排序并组装新 document.xml
     replacements_list.sort(key=lambda item: (item[0], item[1]))
 
     chunks: list[bytes] = []
     curr_pos = 0
     for r_start, r_end, r_bytes in replacements_list:
         if r_start < curr_pos:
+            logger.warning(
+                "TOC 注入发现重叠替换区间已跳过: [%d, %d) 与当前游标 %d", r_start, r_end, curr_pos
+            )
             continue
         chunks.append(doc_bytes[curr_pos:r_start])
         chunks.append(r_bytes)
@@ -726,7 +731,7 @@ def inject_toc(
     chunks.append(doc_bytes[curr_pos:])
     new_doc_bytes = b"".join(chunks)
 
-    # 13. 处理 styles.xml 注入
+    # 14. 处理 styles.xml 注入
     style_frag = toc_styles_fragment(
         config.style, safe_depth, existing_styles_xml=styles_xml
     )
@@ -735,7 +740,7 @@ def inject_toc(
     else:
         new_styles_xml = styles_xml
 
-    # 14. 处理 settings.xml updateFields
+    # 15. 处理 settings.xml updateFields
     if config.page_mode == PageMode.DYNAMIC:
         if "<w:updateFields" in settings_xml:
             new_settings_xml = re.sub(
@@ -759,7 +764,7 @@ def inject_toc(
         new_settings_xml = new_settings_xml.replace('<w:updateFields w:val="1"/>', '')
         new_settings_xml = new_settings_xml.replace('<w:updateFields/>', '')
 
-    # 15. 备份原文件
+    # 16. 备份原文件
     backup_path = None
     if config.backup:
         potential_backup = docx_path.with_name(docx_path.name + ".bak")
@@ -767,7 +772,7 @@ def inject_toc(
             shutil.copy2(docx_path, potential_backup)
             backup_path = potential_backup
 
-    # 16. 原子写回
+    # 17. 原子写回
     rewrite_zip(
         docx_path=docx_path,
         replacements={
@@ -781,10 +786,7 @@ def inject_toc(
     elapsed = time.time() - t0
     return TocReport(
         entries=len(valid_headings),
-        pages=break_count_pages if config.page_mode == PageMode.STATIC_MEASURED else pages,
+        pages=pages,
         backup_path=backup_path,
         elapsed=elapsed,
-        bookmark_names=[bm_name for _, bm_name in bm_assignments],
-        heading_texts=[h.text for h in valid_headings],
-        sentinel=sentinel_uuid if config.page_mode == PageMode.STATIC_MEASURED else "",
     )

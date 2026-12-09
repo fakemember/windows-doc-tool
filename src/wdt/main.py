@@ -143,7 +143,6 @@ def build_toc_config(
         "static-restart": PageMode.STATIC_RESTART,
         "static-offset": PageMode.STATIC_OFFSET,
         "static-in-place": PageMode.STATIC_IN_PLACE,
-        "measured": PageMode.STATIC_MEASURED,
         "dynamic": PageMode.DYNAMIC,
     }
     page_mode = mode_map.get(page_mode_str, PageMode.STATIC_RESTART)
@@ -603,7 +602,7 @@ def build_parser() -> WdtArgumentParser:
     )
     sub_toc.add_argument(
         "--page-mode",
-        choices=["static-restart", "static-offset", "static-in-place", "measured", "dynamic"],
+        choices=["static-restart", "static-offset", "static-in-place", "dynamic"],
         default="static-restart",
         help="页码计算模式（默认 static-restart 静态固化页码+首屏秒开）",
     )
@@ -637,7 +636,7 @@ def build_parser() -> WdtArgumentParser:
     )
     sub_run.add_argument(
         "--page-mode",
-        choices=["static-restart", "static-offset", "static-in-place", "measured", "dynamic"],
+        choices=["static-restart", "static-offset", "static-in-place", "dynamic"],
         default="static-restart",
         help="页码计算模式（默认 static-restart 静态固化页码+首屏秒开）",
     )

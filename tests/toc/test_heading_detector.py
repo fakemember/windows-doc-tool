@@ -172,3 +172,51 @@ def test_text_unescape(tmp_path: Path):
 
     assert len(headings) == 1
     assert headings[0].text == "A & B <Special>"
+
+
+def test_fix_heading_paragraph_bold_rtf_b0_pattern():
+    """测试修复 RTF 转换为 DOCX 时因 \\b0 遗留导致的标题粗体丢失。"""
+    from wdt.toc.heading_detector import fix_heading_paragraph_bold
+
+    # 1. 包含 w:b val="0" 的 RTF 污染段落 -> 修复为粗体
+    p_corrupted = (
+        b'<w:p>'
+        b'<w:pPr><w:outlineLvl w:val="0"/><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr></w:pPr>'
+        b'<w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>14.3.6.2. Pregnancy Test</w:t></w:r>'
+        b'</w:p>'
+    )
+    p_fixed = fix_heading_paragraph_bold(p_corrupted)
+    assert b'<w:b w:val="0"' not in p_fixed
+    assert b'<w:bCs w:val="0"' not in p_fixed
+    assert b'<w:b/>' in p_fixed
+
+    # 2. 正常原生未污染的 DOCX 标题 -> 守卫生效，原样返回不改动
+    p_clean = (
+        b'<w:p>'
+        b'<w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        b'<w:r><w:t>Clean Title</w:t></w:r>'
+        b'</w:p>'
+    )
+    assert fix_heading_paragraph_bold(p_clean) == p_clean
+
+    # 3. 边界测试：自闭合 <w:rPr/> 标签且含有 val="0"
+    p_self_closing = (
+        b'<w:p>'
+        b'<w:pPr><w:outlineLvl w:val="1"/><w:b w:val="0"/></w:pPr>'
+        b'<w:r><w:rPr/><w:t>Self Closing</w:t></w:r>'
+        b'</w:p>'
+    )
+    p_fixed_sc = fix_heading_paragraph_bold(p_self_closing)
+    assert b'<w:rPr><w:b/><w:bCs/></w:rPr>' in p_fixed_sc
+
+    # 4. 边界测试：已存在 <w:bCs/> 但缺少 <w:b/>，补齐粗体且不产生重复标签
+    p_existing_bcs = (
+        b'<w:p>'
+        b'<w:pPr><w:outlineLvl w:val="2"/><w:b w:val="0"/></w:pPr>'
+        b'<w:r><w:rPr><w:bCs/><w:sz w:val="20"/></w:rPr><w:t>Existing bCs</w:t></w:r>'
+        b'</w:p>'
+    )
+    p_fixed_bcs = fix_heading_paragraph_bold(p_existing_bcs)
+    assert p_fixed_bcs.count(b'<w:bCs/>') == 1
+    assert b'<w:b/>' in p_fixed_bcs
+

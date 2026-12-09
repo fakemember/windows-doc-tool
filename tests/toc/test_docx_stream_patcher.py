@@ -345,34 +345,6 @@ def test_inject_toc_filters_continued_headings(tmp_path: Path):
 
 
 
-def test_measured_page_mode_injection(tmp_path: Path):
-    """验证 STATIC_MEASURED 模式：初始占位 0、插入 sentinel 段落与标题隐藏锚点"""
-    docx_file = tmp_path / "test_measured.docx"
-    build_docx(
-        docx_file,
-        [
-            {"text": "标题一", "pstyle": "Heading1"},
-            {"text": "正文内容"},
-            {"text": "标题二", "pstyle": "Heading1"},
-        ],
-    )
-    report = inject_toc(docx_file, TocConfig(page_mode=PageMode.STATIC_MEASURED))
-    assert report.entries == 2
-    assert report.sentinel != ""
-    assert len(report.bookmark_names) == 2
-
-    doc_str, _, _ = _read_docx_xmls(docx_file)
-    ET.fromstring(doc_str)
-
-    # 包含占位 0
-    assert "<w:t>0</w:t>" in doc_str
-    # 包含 sentinel
-    assert f"WDTSENTINEL{report.sentinel}" in doc_str
-    # 包含隐藏锚点 WDTTAG0000 与 WDTTAG0001
-    assert "WDTTAG0000" in doc_str
-    assert "WDTTAG0001" in doc_str
-
-
 def test_strip_existing_toc_during_inject(tmp_path: Path):
     """验证在 inject_toc 前先行剥离旧目录"""
     docx_file = tmp_path / "test_old_toc_strip.docx"
@@ -465,6 +437,63 @@ def test_continuous_clears_existing_pgnumtype(tmp_path: Path):
     ET.fromstring(doc_str2)
     assert 'w:start="1"' not in doc_str2
 
+
+
+def test_pgnumtype_inside_heading_paragraph_restart(tmp_path: Path):
+    """分节符位于标题段落内部时，STATIC_RESTART 仍必须写入 pgNumType start="1"。
+
+    回归：此前标题段落替换区间会覆盖独立的分节符替换区间，导致页码重启策略被静默丢弃。
+    """
+    sect_pr = (
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
+    )
+    docx_file = tmp_path / "heading_carries_sect.docx"
+    build_docx(
+        docx_file,
+        [
+            {"text": "章节一", "pstyle": "Heading1", "sect_pr": sect_pr},
+            {"text": "正文内容", "page_break": True},
+        ],
+        body_sect_pr=None,
+    )
+
+    inject_toc(docx_file, TocConfig(page_mode=PageMode.STATIC_RESTART))
+    doc_str, _, _ = _read_docx_xmls(docx_file)
+    doc_root = ET.fromstring(doc_str)
+
+    heading_sect = None
+    for p in doc_root.findall(".//w:p", NS):
+        pstyle = p.find("./w:pPr/w:pStyle", NS)
+        if pstyle is not None and pstyle.attrib.get(f"{{{W_NS}}}val") == "Heading1":
+            heading_sect = p.find("./w:pPr/w:sectPr", NS)
+            break
+    assert heading_sect is not None
+    pg_num = heading_sect.find("w:pgNumType", NS)
+    assert pg_num is not None
+    assert pg_num.attrib.get(f"{{{W_NS}}}start") == "1"
+
+
+def test_pgnumtype_inside_heading_paragraph_continuous(tmp_path: Path):
+    """分节符位于标题段落内部时，STATIC_CONTINUOUS 仍必须剥除残留的 w:start。"""
+    sect_pr = (
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>'
+        '<w:pgNumType w:start="5"/></w:sectPr>'
+    )
+    docx_file = tmp_path / "heading_carries_sect_continuous.docx"
+    build_docx(
+        docx_file,
+        [
+            {"text": "章节一", "pstyle": "Heading1", "sect_pr": sect_pr},
+            {"text": "正文内容", "page_break": True},
+        ],
+        body_sect_pr=None,
+    )
+
+    inject_toc(docx_file, TocConfig(page_mode=PageMode.STATIC_CONTINUOUS))
+    doc_str, _, _ = _read_docx_xmls(docx_file)
+    assert 'w:start="5"' not in doc_str
 
 
 def test_reuse_portrait_toc_title_page(tmp_path: Path):

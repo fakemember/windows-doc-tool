@@ -16,7 +16,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tests.fixtures_factory import build_docx
-from wdt.pipeline import PipelineOptions, Stage
+from wdt.pipeline import PipelineEvent, PipelineOptions, Stage
 from wdt.toc.docx_stream_patcher import Position
 from wdt.toc.page_calculator import PageMode
 from wdt.toc.styles_templates import TocStyle
@@ -89,7 +89,6 @@ def test_add_paths_and_filtering(tmp_path: Path, main_window):
 
 def test_ui_options_mapping_run_mode(main_window):
     """测试 UI 控件状态精准映射到 PipelineOptions (run 模式)。"""
-    main_window.radio_mode_run.setChecked(True)
     main_window.chk_docx.setChecked(True)
     main_window.chk_pdf.setChecked(True)
     main_window.chk_force.setChecked(True)
@@ -109,7 +108,6 @@ def test_ui_options_mapping_run_mode(main_window):
     assert opts.make_docx is True
     assert opts.make_pdf is True
     assert opts.force is True
-    assert opts.jobs == 1
 
     assert opts.toc is not None
     assert opts.toc.style == TocStyle.MODERN_ACCENT
@@ -121,10 +119,10 @@ def test_ui_options_mapping_run_mode(main_window):
     assert opts.toc.backup is False
 
 
-def test_ui_options_mapping_convert_and_toc_modes(main_window):
-    """测试 convert 与 toc 模式下的参数提取。"""
-    # 1. 切换至仅转换模式
-    main_window.radio_mode_conv.setChecked(True)
+def test_ui_options_mapping_convert_modes(main_window):
+    """测试关闭目录生成或源文档已有目录时，自动切换为 convert 模式。"""
+    # 1. 关闭“生成目录” -> 仅转换
+    main_window.chk_enable_toc.setChecked(False)
     main_window.chk_docx.setChecked(False)
     main_window.chk_pdf.setChecked(True)
     opts_conv = main_window.get_pipeline_options()
@@ -132,12 +130,28 @@ def test_ui_options_mapping_convert_and_toc_modes(main_window):
     assert opts_conv.make_docx is False
     assert opts_conv.make_pdf is True
 
-    # 2. 切换至仅加目录模式
-    main_window.radio_mode_toc.setChecked(True)
-    main_window.card_regulatory.setChecked(True)
-    opts_toc = main_window.get_pipeline_options()
-    assert opts_toc.mode == "toc"
-    assert opts_toc.toc.style == TocStyle.REGULATORY_LISTING
+    # 2. 源文档已有目录 -> 仅转换
+    main_window.radio_src_has_toc.setChecked(True)
+    opts_src_toc = main_window.get_pipeline_options()
+    assert opts_src_toc.mode == "convert"
+
+
+def test_pipeline_event_elapsed_column(tmp_path: Path, main_window):
+    """耗时列应来自结构化 elapsed 字段，而不是解析中文消息文本。"""
+    doc = tmp_path / "report.docx"
+    doc.write_bytes(b"x")
+    main_window.add_paths([doc])
+
+    main_window._on_pipeline_event(
+        PipelineEvent(
+            stage=Stage.TOC,
+            src=doc.resolve(),
+            status="ok",
+            message="条目: 3, 时长: 1.23s (Word COM 原生单遍直出)",
+            elapsed=1.234,
+        )
+    )
+    assert main_window.table.item(0, 3).text() == "1.23s"
 
 
 def test_cancel_button_state(main_window):
@@ -188,7 +202,6 @@ def test_missing_word_engine_dialog_interception(tmp_path: Path, main_window, mo
     doc.write_bytes(b"test")
     main_window.add_paths([doc])
 
-    main_window.radio_mode_run.setChecked(True)
     main_window.chk_pdf.setChecked(True)
 
     alert_called = False

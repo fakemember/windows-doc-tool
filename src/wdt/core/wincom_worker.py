@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import multiprocessing
 import os
 import re
 import shutil
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Callable, Literal, Sequence
 
 from wdt.core.converter_worker import FileResult
+from wdt.toc.heading_detector import fix_heading_paragraph_bold
+from wdt.toc.zip_rewriter import rewrite_zip
 
 logger = logging.getLogger(__name__)
 
@@ -137,45 +140,71 @@ def _wait_pid_exit(pid: int, timeout_sec: float, interval: float = 2.0) -> bool:
     return not _pid_alive(pid)
 
 
-def _spawn_watchdog(pid: int, timeout_sec: float) -> subprocess.Popen:
-    """拉起独立看门狗子进程：超时后分阶段终止 Word 进程树。
+def _watchdog_main(pid: int, timeout_sec: float) -> None:
+    """看门狗子进程入口：超时后分阶段终止 Word 进程树。
 
     阶段 1: 非强制 taskkill（允许 Word 走正常关闭流程，避免产生文档恢复残留）；
     阶段 2: 宽限期等待进程自行退出；
     阶段 3: 仍未退出则 taskkill /T /F 强杀并验证。
+    """
+    def alive() -> bool:
+        out = subprocess.run(
+            ["tasklist.exe", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        return str(pid) in out
+
+    time.sleep(max(timeout_sec, 1))
+    if not alive():
+        return
+    # 阶段 1: 非强制终止，给 Word 正常关闭的机会
+    subprocess.run(["taskkill.exe", "/PID", str(pid), "/T"], capture_output=True, check=False)
+    # 阶段 2: 宽限期
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if not alive():
+            return
+        time.sleep(2)
+    # 阶段 3: 强杀并验证
+    for _ in range(3):
+        subprocess.run(
+            ["taskkill.exe", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False
+        )
+        time.sleep(15)
+        if not alive():
+            break
+
+
+class _WatchdogHandle:
+    """multiprocessing.Process 的 poll/terminate 适配层。"""
+
+    def __init__(self, proc: multiprocessing.process.BaseProcess) -> None:
+        self._proc = proc
+
+    def poll(self) -> int | None:
+        return self._proc.exitcode
+
+    def terminate(self) -> None:
+        if self._proc.is_alive():
+            self._proc.terminate()
+
+
+def _spawn_watchdog(pid: int, timeout_sec: float) -> _WatchdogHandle:
+    """拉起独立看门狗子进程：超时后分阶段终止 Word 进程树。
 
     使用独立进程而非 threading.Timer：主机高负载或主线程阻塞在 COM 调用中时，
     Python 线程可能被饿死而错过超时窗口；独立进程不受本进程调度影响。
+
+    采用 multiprocessing spawn 而非 ``sys.executable -c``：PyInstaller 打包后
+    ``sys.executable`` 是应用自身（wdt.exe），无法作为 Python 解释器执行脚本，
+    会导致超时保护在交付版本中完全失效。
     """
-    script = (
-        "import subprocess,sys,time\n"
-        "pid=int(sys.argv[1]); timeout=float(sys.argv[2])\n"
-        "def alive():\n"
-        "    out=subprocess.run(['tasklist.exe','/FI',f'PID eq {pid}','/FO','CSV','/NH'],capture_output=True,text=True,check=False).stdout\n"
-        "    return str(pid) in out\n"
-        "time.sleep(max(timeout, 1))\n"
-        "if not alive():\n"
-        "    sys.exit(0)\n"
-        "# 阶段 1: 非强制终止，给 Word 正常关闭的机会\n"
-        "subprocess.run(['taskkill.exe','/PID',str(pid),'/T'],capture_output=True,check=False)\n"
-        "# 阶段 2: 宽限期\n"
-        "deadline=time.time()+30\n"
-        "while time.time()<deadline:\n"
-        "    if not alive():\n"
-        "        sys.exit(0)\n"
-        "    time.sleep(2)\n"
-        "# 阶段 3: 强杀并验证\n"
-        "for _ in range(3):\n"
-        "    subprocess.run(['taskkill.exe','/PID',str(pid),'/T','/F'],capture_output=True,check=False)\n"
-        "    time.sleep(15)\n"
-        "    if not alive():\n"
-        "        break\n"
-    )
-    return subprocess.Popen(
-        [sys.executable, "-c", script, str(pid), str(timeout_sec)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    ctx = multiprocessing.get_context("spawn")
+    proc = ctx.Process(target=_watchdog_main, args=(pid, float(timeout_sec)), daemon=True)
+    proc.start()
+    return _WatchdogHandle(proc)
 
 
 def _wait_output(path: Path, timeout_sec: int = 120) -> bool:
@@ -209,7 +238,8 @@ class WordSession:
     - FeatureInstall = 0 (msoFeatureInstallNone)：静默缺失功能安装请求
     - 记录 WINWORD.EXE PID；
     - 超时或不可恢复挂起时调用 taskkill /PID <pid> /T /F 杀进程树；
-    - 查杀后立即置空 COM 代理并调用 pythoncom.CoUninitialize()；
+    - 查杀后立即置空 COM 代理，不再显式 CoUninitialize（代理未释放时会触发
+      RPC_E_DISCONNECTED 致命异常，线程退出由系统回收 COM apartment）；
     - 正常退出时安全 Close/Quit。
     """
 
@@ -334,13 +364,6 @@ class WordSession:
         if guard is not None and guard.poll() is None:
             guard.terminate()
 
-        # 终止后严禁再触碰任何已断开的 COM 代理
-        if pythoncom is not None:
-            try:
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
-
     def stop(self) -> None:
         """正常关闭 Word 实例；Quit 失败时退化为分层强杀。"""
         if self._killed or self.word is None:
@@ -355,11 +378,6 @@ class WordSession:
             if pid is not None and _wait_pid_exit(pid, 30):
                 self.pid = None
                 self.exit_reason = "quit"
-                if pythoncom is not None:
-                    try:
-                        pythoncom.CoUninitialize()
-                    except Exception:
-                        pass
                 return
         except (Exception, BaseException):
             pass
@@ -371,39 +389,58 @@ class WordSession:
 
 
 # ---------------------------------------------------------------------------
-# 单文件转换与 PDF 导出函数
+# 单文件转换后处理与 PDF 导出函数
 # ---------------------------------------------------------------------------
 
-def strip_docx_update_fields(docx_path: Path) -> None:
-    """清理 DOCX 包内 word/settings.xml 中的 updateFields 标记，防止打开弹窗。"""
-    tmp_pkg = docx_path.with_name(f"{docx_path.stem}_strip_{os.getpid()}_{int(time.time()*1000)}.docx")
+_P_TAG_RE = re.compile(rb"<w:p\b.*?</w:p>", re.DOTALL)
+_HEADING_PSTYLE_RE = re.compile(rb'<w:pStyle\b[^>]*?w:val="(?:[Hh]eading|s1)')
+_UPDATE_FIELDS_RE = re.compile(r"<w:updateFields\b[^>]*?/>")
+
+
+def _patch_heading_bold(document_xml: bytes) -> bytes:
+    """仅对标题段落执行粗体修复，干净段落原样保留。"""
+
+    def _patch_p(match: re.Match[bytes]) -> bytes:
+        p = match.group(0)
+        if b"<w:outlineLvl" not in p and _HEADING_PSTYLE_RE.search(p) is None:
+            return p
+        return fix_heading_paragraph_bold(p)
+
+    return _P_TAG_RE.sub(_patch_p, document_xml)
+
+
+def postprocess_converted_docx(docx_path: Path, fix_heading_bold: bool = True) -> None:
+    """对 Word COM 另存出的 DOCX 执行后处理：
+    1. 修复 RTF 转 DOCX 遗留导致的标题段落粗体丢失（\\b0 瑕疵）；
+    2. 清理 word/settings.xml 中的 updateFields 标记，防止打开弹窗。
+
+    先只读取待判定条目，确认确有改动才重建压缩包；无需改动时不触碰文件。
+    """
     try:
         if not docx_path.is_file():
             return
-        modified = False
+
+        replacements: dict[str, bytes] = {}
         with zipfile.ZipFile(docx_path, "r") as zin:
-            if "word/settings.xml" not in zin.namelist():
-                return
-            with zipfile.ZipFile(tmp_pkg, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                for item in zin.infolist():
-                    data = zin.read(item.filename)
-                    if item.filename == "word/settings.xml":
-                        text = data.decode("utf-8", errors="ignore")
-                        if "updateFields" in text:
-                            new_text = re.sub(r"<w:updateFields\b[^>]*?/>", "", text)
-                            new_text = new_text.replace('<w:updateFields w:val="true"/>', "")
-                            new_text = new_text.replace('<w:updateFields w:val="1"/>', "")
-                            new_text = new_text.replace("<w:updateFields/>", "")
-                            data = new_text.encode("utf-8")
-                            modified = True
-                    zout.writestr(item, data)
-        if modified and tmp_pkg.exists() and tmp_pkg.stat().st_size > 0:
-            shutil.move(str(tmp_pkg), str(docx_path))
-        else:
-            tmp_pkg.unlink(missing_ok=True)
+            namelist = set(zin.namelist())
+
+            if fix_heading_bold and "word/document.xml" in namelist:
+                doc_xml = zin.read("word/document.xml")
+                patched = _patch_heading_bold(doc_xml)
+                if patched != doc_xml:
+                    replacements["word/document.xml"] = patched
+
+            if "word/settings.xml" in namelist:
+                settings_xml = zin.read("word/settings.xml").decode("utf-8", errors="ignore")
+                if "updateFields" in settings_xml:
+                    patched_settings = _UPDATE_FIELDS_RE.sub("", settings_xml)
+                    if patched_settings != settings_xml:
+                        replacements["word/settings.xml"] = patched_settings.encode("utf-8")
+
+        if replacements:
+            rewrite_zip(docx_path, replacements)
     except Exception:
-        tmp_pkg.unlink(missing_ok=True)
-        logger.warning("清理 updateFields 标记失败: %s", docx_path, exc_info=True)
+        logger.warning("DOCX 后处理优化失败: %s", docx_path, exc_info=True)
 
 
 def _sanitize_src_for_open(src_p: Path) -> tuple[Path, Path | None]:
@@ -460,7 +497,7 @@ def convert_file_com(
     doc = None
     error_msg = ""
     # 独立子进程看门狗：超时后强杀 Word 进程树，不受本进程调度/GIL 影响
-    watchdog: subprocess.Popen | None = None
+    watchdog: _WatchdogHandle | None = None
     if isinstance(sess.pid, int) and sess.pid > 0:
         watchdog = _spawn_watchdog(sess.pid, timeout_sec)
 
@@ -507,7 +544,9 @@ def convert_file_com(
 
         if tmp_dst.is_file() and tmp_dst.stat().st_size > 0:
             if target == "docx":
-                strip_docx_update_fields(tmp_dst)
+                postprocess_converted_docx(
+                    tmp_dst, fix_heading_bold=src_p.suffix.lower() == ".rtf"
+                )
             if dst_p.exists():
                 if dst_p.is_file():
                     dst_p.unlink()
@@ -651,7 +690,7 @@ def export_pdf_com(
     doc = None
     error_msg = ""
     # 独立子进程看门狗：超时后强杀 Word 进程树，不受本进程调度/GIL 影响
-    watchdog: subprocess.Popen | None = None
+    watchdog: _WatchdogHandle | None = None
     if isinstance(sess.pid, int) and sess.pid > 0:
         watchdog = _spawn_watchdog(sess.pid, timeout_sec)
 
@@ -776,14 +815,12 @@ class WincomRunner:
     def __init__(self, timeout_sec: int = WINCOM_DEFAULT_TIMEOUT_SEC) -> None:
         if not is_wincom_supported():
             raise NotImplementedError("Word COM 引擎仅支持 Windows 环境且需安装 pywin32")
-        self.jobs: int = 1
         self.timeout_sec: int = timeout_sec
 
     def convert(
         self,
         pairs: Sequence[tuple[Path, Path]],
         target: Literal["docx", "pdf"],
-        gray: bool = False,
         progress_cb: Callable[[int, int, FileResult], None] | None = None,
         should_cancel: Callable[[], bool] | None = None,
         pdf_mode: Literal["fast", "strict"] = "fast",

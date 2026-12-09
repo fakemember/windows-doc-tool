@@ -6,13 +6,14 @@
 ; Windows 原生安装程序（.exe 安装包）。
 ;
 ; 编译方式示例（通过 ISCC 命令行）：
-;   ISCC.exe /DAppVersion=0.2.0 /DSourceDir=..\dist\tflow build_scripts\installer.iss
+;   ISCC.exe /DAppVersion=0.2.0 /DSourceDir=..\dist\wdt build_scripts\installer.iss
 ;
 ; 宏定义参数说明（可通过命令行 /D 传入覆盖）：
 ;   - AppVersion: 软件版本号（默认 "0.2.0"）
 ;   - AppName:    软件显示名称（默认 "TFLOW"）
-;   - AppExeName: 主程序可执行文件名（默认 "tflow.exe"）
-;   - SourceDir:  PyInstaller 打包产物目录（默认 "..\dist\tflow"）
+;   - AppExeName: 主程序可执行文件名（默认 "wdt.exe"）
+;   - SourceDir:  PyInstaller 打包产物目录（默认 "..\dist\wdt"）
+;   - RuntimeDir: 便携运行时目录（默认 "..\runtime"）
 ;   - LicenseDir: 许可证文件目录（默认 "..\licenses"）
 ;   - OutputDir:  安装包生成输出目录（默认 "..\dist"）
 ; =====================================================================
@@ -26,11 +27,15 @@
 #endif
 
 #ifndef AppExeName
-  #define AppExeName "tflow.exe"
+  #define AppExeName "wdt.exe"
 #endif
 
 #ifndef SourceDir
-  #define SourceDir "..\dist\tflow"
+  #define SourceDir "..\dist\wdt"
+#endif
+
+#ifndef RuntimeDir
+  #define RuntimeDir "..\runtime"
 #endif
 
 #ifndef LicenseDir
@@ -51,7 +56,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 AllowNoIcons=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=TFLOW_Setup_v{#AppVersion}
+OutputBaseFilename=WindowsDocTool_Setup_v{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 ; 采用普通用户权限模式，无需管理员 UAC 提权，不写系统注册表
@@ -71,7 +76,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; 1. PyInstaller one-dir 打包主程序产物
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; 2. 合规许可证文本
+; 2. 便携运行时（7za.exe，大文件原位更新使用）
+Source: "{#RuntimeDir}\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; 3. 合规许可证文本
 Source: "{#LicenseDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

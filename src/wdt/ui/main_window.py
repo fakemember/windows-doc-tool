@@ -284,14 +284,6 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("就绪。请添加或拖拽文档开始处理。")
 
-        # 兼顾向后兼容与测试绑定的虚拟模式 RadioButtons
-        self.radio_mode_run = QRadioButton("run", self)
-        self.radio_mode_conv = QRadioButton("convert", self)
-        self.radio_mode_toc = QRadioButton("toc", self)
-        self.radio_mode_run.setChecked(True)
-        for w in (self.radio_mode_run, self.radio_mode_conv, self.radio_mode_toc):
-            w.setVisible(False)
-
     def _build_header_bar(self) -> QFrame:
         header_bar = QFrame(self)
         header_bar.setObjectName("headerBar")
@@ -400,12 +392,6 @@ class MainWindow(QMainWindow):
 
         # 阶层 3: 输出目标设置
         layout.addWidget(self._build_output_card(container))
-
-        # 隐藏的并发数控（向后兼容测试）
-        self.spin_jobs = QSpinBox(container)
-        self.spin_jobs.setRange(1, 1)
-        self.spin_jobs.setValue(1)
-        self.spin_jobs.setVisible(False)
 
         layout.addStretch()
         scroll.setWidget(container)
@@ -590,7 +576,6 @@ class MainWindow(QMainWindow):
             "静态页码偏移",
             "静态分节重启 (正文从1重新编页)",
             "静态原位替换",
-            "实测页码",
             "Word 动态域 (打开时更新)",
         ])
         self.combo_page_mode.setCurrentIndex(0)
@@ -859,8 +844,7 @@ class MainWindow(QMainWindow):
             1: PageMode.STATIC_OFFSET,
             2: PageMode.STATIC_RESTART,
             3: PageMode.STATIC_IN_PLACE,
-            4: PageMode.STATIC_MEASURED,
-            5: PageMode.DYNAMIC,
+            4: PageMode.DYNAMIC,
         }
         page_mode = page_mode_map.get(page_mode_idx, PageMode.STATIC_CONTINUOUS)
 
@@ -874,25 +858,15 @@ class MainWindow(QMainWindow):
             backup=self.chk_backup.isChecked(),
         )
 
-        # 模式自适应判定：兼容单元测试以及纯交付目标驱动
-        if self.radio_src_has_toc.isChecked():
-            # 原文档已有目录：跳过目录编排，仅做格式转换 (convert 模式)
+        # 原文档已有目录，或用户关闭“生成目录”时，仅做格式转换
+        make_docx = self.chk_docx.isChecked()
+        make_pdf = self.chk_pdf.isChecked()
+        if self.radio_src_has_toc.isChecked() or not self.chk_enable_toc.isChecked():
             mode = "convert"
-            make_docx = self.chk_docx.isChecked()
-            make_pdf = self.chk_pdf.isChecked()
             if not make_docx and not make_pdf:
                 raise ValueError("请至少勾选一种交付物（DOCX 或 PDF）")
         else:
-            if self.radio_mode_conv.isChecked() or (not self.chk_enable_toc.isChecked()):
-                mode = "convert"
-            elif self.radio_mode_toc.isChecked():
-                mode = "toc"
-            else:
-                mode = "run"
-            make_docx = self.chk_docx.isChecked()
-            make_pdf = self.chk_pdf.isChecked()
-            if mode == "convert" and not make_docx and not make_pdf:
-                raise ValueError("请至少勾选一种交付物（DOCX 或 PDF）")
+            mode = "run"
 
         pdf_mode: Literal["fast", "strict"] = (
             "strict" if self.radio_pdf_strict.isChecked() else "fast"
@@ -904,7 +878,6 @@ class MainWindow(QMainWindow):
             make_docx=make_docx,
             make_pdf=make_pdf,
             toc=toc_config,
-            jobs=self.spin_jobs.value(),
             force=self.chk_force.isChecked(),
             pdf_mode=pdf_mode,
         )
@@ -1018,8 +991,11 @@ class MainWindow(QMainWindow):
                     item_status.setText("已取消")
                     item_status.setForeground(QColor(STATUS_COLORS["cancelled"]))
 
-            if item_elapsed and ev.status == "ok" and ev.message:
-                item_elapsed.setText(ev.message.split()[-1].rstrip(")"))
+            if item_elapsed:
+                if ev.elapsed is not None:
+                    item_elapsed.setText(f"{ev.elapsed:.2f}s")
+                elif ev.status in ("failed", "cancelled", "skipped"):
+                    item_elapsed.setText("-")
 
             if ev.status == "running":
                 return  # 中间状态：仅更新行内提示，不推进总进度

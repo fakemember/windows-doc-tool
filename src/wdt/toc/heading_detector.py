@@ -25,6 +25,62 @@ _P_TAG_RE = re.compile(rb"<w:p\b.*?</w:p>", re.DOTALL)
 _PSTYLE_RE = re.compile(rb'<w:pStyle\b[^>]*?w:val="([^"]+)"', re.DOTALL)
 _OUTLINELVL_RE = re.compile(rb'<w:outlineLvl\b[^>]*?w:val="([0-8])"', re.DOTALL)
 _T_TAG_RE = re.compile(rb'<w:t\b[^>]*?>(.*?)</w:t>', re.DOTALL)
+_B_VAL_FALSE_RE = re.compile(rb"""<w:b\b[^>]*?w:val=["'](?:0|false)["'][^>]*/>""")
+_BCS_VAL_FALSE_RE = re.compile(rb"""<w:bCs\b[^>]*?w:val=["'](?:0|false)["'][^>]*/>""")
+_R_TAG_RE = re.compile(rb"<w:r\b.*?</w:r>", re.DOTALL)
+_RPR_TAG_RE = re.compile(rb"<w:rPr\b.*?</w:rPr>", re.DOTALL)
+_RPR_OPEN_OR_EMPTY_RE = re.compile(rb"<w:rPr\b[^>]*?(?:/>|>)", re.DOTALL)
+
+
+def fix_heading_paragraph_bold(p_bytes: bytes) -> bytes:
+    """修复 RTF 转换为 DOCX 时因 \\b0 遗留导致的标题粗体丢失问题。
+
+    安全守卫：仅当段落内确实存在显式禁用粗体标记 (<w:b w:val="0|false"/> 或 <w:bCs w:val="0|false"/>)
+    时才介入修复；干净的纯 DOCX 标题段落完全原样返回。
+    """
+    if not _B_VAL_FALSE_RE.search(p_bytes) and not _BCS_VAL_FALSE_RE.search(p_bytes):
+        return p_bytes
+
+    # 1. 替换 pPr 中的禁用粗体为标准开启
+    p_bytes = _B_VAL_FALSE_RE.sub(b"<w:b/>", p_bytes)
+    p_bytes = _BCS_VAL_FALSE_RE.sub(b"", p_bytes)
+
+    # 2. 遍历包含文本的 run 确保粗体生效且无多余重复标签
+    def _fix_run(rm: re.Match) -> bytes:
+        run = rm.group(0)
+        if rb"<w:t" not in run:
+            return run
+
+        rpr_match = _RPR_OPEN_OR_EMPTY_RE.search(run)
+        if not rpr_match:
+            m_r = re.match(rb"<w:r\b[^>]*>", run)
+            if m_r:
+                pos = m_r.end()
+                return run[:pos] + b"<w:rPr><w:b/><w:bCs/></w:rPr>" + run[pos:]
+            return run
+
+        matched_str = rpr_match.group(0)
+        if matched_str.endswith(b"/>"):
+            return run[:rpr_match.start()] + b"<w:rPr><w:b/><w:bCs/></w:rPr>" + run[rpr_match.end():]
+
+        def _fix_rpr(r_m: re.Match) -> bytes:
+            rpr = r_m.group(0)
+            rpr = _B_VAL_FALSE_RE.sub(b"<w:b/>", rpr)
+            rpr = _BCS_VAL_FALSE_RE.sub(b"", rpr)
+
+            additions = []
+            if rb"<w:b\b" not in rpr and rb"<w:b/>" not in rpr:
+                additions.append(b"<w:b/>")
+            if rb"<w:bCs\b" not in rpr and rb"<w:bCs/>" not in rpr:
+                additions.append(b"<w:bCs/>")
+
+            if additions:
+                return rpr[:-8] + b"".join(additions) + b"</w:rPr>"
+            return rpr
+
+        return _RPR_TAG_RE.sub(_fix_rpr, run, count=1)
+
+    return _R_TAG_RE.sub(_fix_run, p_bytes)
 
 
 def _normalize_name(name: str) -> str:

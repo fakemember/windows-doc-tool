@@ -29,7 +29,6 @@ from wdt.toc.docx_stream_patcher import (
     TocReport,
     inject_toc,
 )
-from wdt.toc.page_calculator import PageMode
 from wdt.toc.zip_rewriter import _find_seven_zip
 
 logger = logging.getLogger(__name__)
@@ -47,6 +46,7 @@ class PipelineEvent:
     src: Path
     status: str  # "ok" | "failed" | "skipped" | "cancelled"
     message: str = ""
+    elapsed: float | None = None
 
 
 @dataclass
@@ -56,7 +56,6 @@ class PipelineOptions:
     make_docx: bool = True  # convert/run
     make_pdf: bool = False
     toc: TocConfig | None = None  # toc/run 模式必填
-    jobs: int | None = None
     force: bool = False
     pages: tuple[int, int] | None = None  # 仅单文件 PDF 截取
     base_dir: Path | None = None  # 递归源基准目录，用于镜像相对路径
@@ -104,7 +103,6 @@ def _run_pipeline_impl(
     options: PipelineOptions,
     progress_cb: Callable[[PipelineEvent], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
-    engine: object | None = None,
 ) -> list[PipelineEvent]:
     """执行文档处理流水线的内部实现。"""
     # 1. 约束校验
@@ -121,8 +119,16 @@ def _run_pipeline_impl(
 
     events: list[PipelineEvent] = []
 
-    def emit(stage: Stage, src: Path, status: str, message: str = "") -> PipelineEvent:
-        ev = PipelineEvent(stage=stage, src=src, status=status, message=message)
+    def emit(
+        stage: Stage,
+        src: Path,
+        status: str,
+        message: str = "",
+        elapsed: float | None = None,
+    ) -> PipelineEvent:
+        ev = PipelineEvent(
+            stage=stage, src=src, status=status, message=message, elapsed=elapsed
+        )
         events.append(ev)
         if progress_cb:
             try:
@@ -180,7 +186,7 @@ def _run_pipeline_impl(
                 try:
                     slice_pdf(temp_pdf, dst_pdf, p_start, p_end)
                     elapsed = time.time() - t0
-                    emit(Stage.PDF, src, "ok", f"{elapsed:.2f}s")
+                    emit(Stage.PDF, src, "ok", f"{elapsed:.2f}s", elapsed=elapsed)
                 except Exception as e:
                     emit(Stage.PDF, src, "failed", f"截取页码失败: {e}")
             return events
@@ -219,7 +225,7 @@ def _run_pipeline_impl(
             def _on_convert_progress(done: int, total: int, res: FileResult) -> None:
                 st = "ok" if res.ok else ("cancelled" if res.error == "cancelled" else "failed")
                 msg = f"[Word COM] {res.elapsed:.2f}s" if res.ok else f"[Word COM] {res.error}"
-                emit(stage, res.src, st, msg)
+                emit(stage, res.src, st, msg, elapsed=res.elapsed if res.ok else None)
 
             runner.convert(
                 work_pairs,
@@ -246,13 +252,8 @@ def _run_pipeline_impl(
                 continue
 
             try:
-                toc_cfg = options.toc
-                if options.toc.page_mode == PageMode.STATIC_MEASURED:
-                    from dataclasses import replace
-                    toc_cfg = replace(options.toc, page_mode=PageMode.STATIC_RESTART)
-
                 report: TocReport = inject_toc(
-                    src, toc_cfg, seven_zip=seven_zip_path
+                    src, options.toc, seven_zip=seven_zip_path
                 )
 
                 measure_msg = "Word COM 原生单遍直出"
@@ -262,7 +263,7 @@ def _run_pipeline_impl(
                     else f"[{report.pages[0]}..{report.pages[-1]}]"
                 )
                 detail = f"条目: {report.entries}, 页码: {pages_summary}, 耗时: {report.elapsed:.2f}s ({measure_msg})"
-                emit(Stage.TOC, src, "ok", detail)
+                emit(Stage.TOC, src, "ok", detail, elapsed=report.elapsed)
             except NoHeadingError as e:
                 emit(Stage.TOC, src, "failed", str(e))
             except Exception as e:
@@ -313,7 +314,7 @@ def _run_pipeline_impl(
             def _on_docx_progress(done: int, total: int, res: FileResult) -> None:
                 st = "ok" if res.ok else ("cancelled" if res.error == "cancelled" else "failed")
                 msg = f"[Word COM] {res.elapsed:.2f}s" if res.ok else f"[Word COM] {res.error}"
-                emit(Stage.CONVERT, res.src, st, msg)
+                emit(Stage.CONVERT, res.src, st, msg, elapsed=res.elapsed if res.ok else None)
 
             for s, _ in to_convert:
                 emit(Stage.CONVERT, s, "running", "")
@@ -335,15 +336,10 @@ def _run_pipeline_impl(
                 continue
 
             try:
-                toc_cfg = options.toc
-                if options.toc.page_mode == PageMode.STATIC_MEASURED:
-                    from dataclasses import replace
-                    toc_cfg = replace(options.toc, page_mode=PageMode.STATIC_RESTART)
-
-                report = inject_toc(d, toc_cfg, seven_zip=seven_zip_path)
+                report = inject_toc(d, options.toc, seven_zip=seven_zip_path)
                 injected_docxs.append((orig_src, d))
                 msg = f"条目: {report.entries}, 耗时: {report.elapsed:.2f}s (Word COM 原生单遍直出)"
-                emit(Stage.TOC, orig_src, "ok", msg)
+                emit(Stage.TOC, orig_src, "ok", msg, elapsed=report.elapsed)
             except Exception as e:
                 emit(Stage.TOC, orig_src, "failed", str(e))
 
@@ -369,7 +365,7 @@ def _run_pipeline_impl(
                     orig = pair_to_orig.get(res.src, res.src)
                     st = "ok" if res.ok else ("cancelled" if res.error == "cancelled" else "failed")
                     msg = f"[Word COM] {res.elapsed:.2f}s" if res.ok else f"[Word COM] {res.error}"
-                    emit(Stage.PDF, orig, st, msg)
+                    emit(Stage.PDF, orig, st, msg, elapsed=res.elapsed if res.ok else None)
 
                 for _, d in pdf_pairs:
                     emit(Stage.PDF, pair_to_orig.get(d, d), "running", "")
@@ -391,7 +387,6 @@ def run_pipeline(
     options: PipelineOptions,
     progress_cb: Callable[[PipelineEvent], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
-    engine: object | None = None,
 ) -> list[PipelineEvent]:
     """执行文档处理流水线。
 
@@ -408,7 +403,6 @@ def run_pipeline(
             options=options,
             progress_cb=progress_cb,
             should_cancel=should_cancel,
-            engine=engine,
         )
     for ev in events:
         logger.info("事件: stage=%s, file=%s, status=%s, message=%s",

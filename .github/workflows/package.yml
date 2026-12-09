@@ -61,30 +61,10 @@ jobs:
           tar.exe -xf 7za920.zip -C runtime 7za.exe
           if (-not (Test-Path runtime\7za.exe)) { throw "7za.exe missing" }
 
-      - name: Download and Slim LibreOffice Portable
-        shell: pwsh
-        run: |
-          # 下载官方 LibreOffice Portable
-          $loUrl = "https://download.documentfoundation.org/libreoffice/portable/24.8.7/LibreOfficePortablePrevious_24.8.7_MultilingualStandard.paf.exe"
-          Write-Host "Downloading LibreOffice Portable from $loUrl..."
-          curl.exe -L -o LO_Portable.paf.exe $loUrl
-
-          Write-Host "Extracting LibreOffice Portable..."
-          7z.exe x LO_Portable.paf.exe -o"C:\temp\LO_Extract" -y | Out-Null
-
-          $loSource = "C:\temp\LO_Extract\App\libreoffice"
-          if (-not (Test-Path "$loSource\program\soffice.exe")) {
-              throw "soffice.exe not found under $loSource"
-          }
-
-          Write-Host "Running slim_libreoffice.py..."
-          python build_scripts\slim_libreoffice.py --source "$loSource" --output "runtime\libreoffice"
-
       - name: Prepare Licenses
         shell: pwsh
         run: |
           # 下载开源协议文本
-          curl.exe -L -o licenses\LICENSE-LibreOffice-MPL-2.0.txt https://www.mozilla.org/media/MPL/2.0/index.txt
           curl.exe -L -o licenses\LICENSE-PySide6-LGPL-3.0.txt https://www.gnu.org/licenses/lgpl-3.0.txt
           curl.exe -L -o licenses\LICENSE-7Zip-LGPL-2.1.txt https://www.7-zip.org/license.txt
           curl.exe -L -o licenses\LICENSE-pypdf-BSD-3.txt https://raw.githubusercontent.com/py-pdf/pypdf/main/LICENSE
@@ -106,7 +86,8 @@ jobs:
           } | Sort-Object
           Write-Host "=== runtime 体积 ==="
           "{0,10:N1} MB" -f ((Get-ChildItem runtime -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
-          Compress-Archive -Path dist\wdt\*, runtime, licenses -DestinationPath dist\WindowsDocTool_v0.1.0_portable.zip -Force
+          $ver = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          Compress-Archive -Path dist\wdt\*, runtime, licenses -DestinationPath "dist\WindowsDocTool_v${ver}_portable.zip" -Force
 
       - name: Compile Inno Setup Installer
         shell: pwsh
@@ -116,7 +97,9 @@ jobs:
               $iscc = (Get-ChildItem "C:\Program Files*\Inno Setup 6\ISCC.exe" | Select-Object -First 1).FullName
           }
           Write-Host "Using ISCC: $iscc"
-          & $iscc /DAppVersion=0.1.0 `
+          $ver = python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          & $iscc "/DAppVersion=$ver" `
+              "/DAppExeName=wdt.exe" `
               "/DSourceDir=$PWD\dist\wdt" `
               "/DRuntimeDir=$PWD\runtime" `
               "/DLicenseDir=$PWD\licenses" `

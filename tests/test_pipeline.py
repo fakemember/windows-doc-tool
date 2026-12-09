@@ -126,7 +126,6 @@ def test_pipeline_run_mode_full(tmp_path: Path, monkeypatch):
     fake_report.entries = 1
     fake_report.elapsed = 0.05
     fake_report.pages = [1]
-    fake_report.sentinel = ""
     monkeypatch.setattr("wdt.pipeline.inject_toc", lambda *a, **k: fake_report)
 
     opt = PipelineOptions(

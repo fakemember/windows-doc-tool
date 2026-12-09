@@ -6,15 +6,20 @@
 from __future__ import annotations
 
 import html
-import os
+import logging
 import tempfile
-import time
 import zipfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from wdt.core.wincom_worker import WordSession, is_wincom_supported
+from wdt.core.wincom_worker import (
+    WordSession,
+    export_pdf_com,
+    is_wincom_supported,
+)
 from wdt.toc.styles_templates import TocStyle
+
+logger = logging.getLogger(__name__)
 
 
 def _build_minimal_docx(
@@ -252,19 +257,23 @@ def create_toc_pages_batch(
         session = WordSession()
         try:
             session.start()
-            word = session.word
             for idx, (doc_p, pdf_p) in enumerate(docx_pdf_pairs):
-                try:
-                    d = word.Documents.Open(str(doc_p), ReadOnly=True, ConfirmConversions=False)
-                    d.ExportAsFixedFormat(str(pdf_p), 17)
-                    d.Close(False)
-                    if pdf_p.exists() and pdf_p.stat().st_size > 0:
-                        with open(pdf_p, "rb") as f:
-                            results[idx] = f.read()
-                except Exception:
-                    pass
+                res = export_pdf_com(
+                    docx_path=doc_p,
+                    pdf_path=pdf_p,
+                    create_bookmarks=False,
+                    update_fields=False,
+                    session=session,
+                )
+                if res.ok:
+                    try:
+                        results[idx] = pdf_p.read_bytes()
+                    except OSError:
+                        logger.warning("分卷目录页读取失败: %s", pdf_p)
+                else:
+                    logger.warning("分卷目录页导出失败: %s", res.error)
         except Exception:
-            pass
+            logger.warning("Word COM 分卷目录页生成失败，回退内置生成器", exc_info=True)
         finally:
             session.stop()
 

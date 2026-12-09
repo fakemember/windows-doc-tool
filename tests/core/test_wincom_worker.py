@@ -101,7 +101,8 @@ def test_word_session_armor_settings_and_pid_tracking():
         mock_word.Quit.assert_called_once_with(SaveChanges=0)
         assert session.word is None
         assert session.pid is None
-        mock_pythoncom.CoUninitialize.assert_called_once()
+        # 不再显式 CoUninitialize：COM 代理未释放时会触发 RPC_E_DISCONNECTED 致命异常
+        mock_pythoncom.CoUninitialize.assert_not_called()
 
 
 def test_word_session_kill_protection():
@@ -130,7 +131,7 @@ def test_word_session_kill_protection():
 
         assert session.word is None
         assert session.pid is None
-        mock_pythoncom.CoUninitialize.assert_called_once()
+        mock_pythoncom.CoUninitialize.assert_not_called()
         mock_watchdog.return_value.poll.assert_called()
 
 
@@ -157,7 +158,7 @@ def test_word_session_kill_graceful_no_force_kill():
         assert session.exit_reason == "quit"
         assert session.word is None
         assert session.pid is None
-        mock_pythoncom.CoUninitialize.assert_called_once()
+        mock_pythoncom.CoUninitialize.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -268,6 +269,30 @@ def test_export_pdf_com_parameters(tmp_path: Path):
 # 测试 5: 超时看门狗与异常查杀保护
 # ---------------------------------------------------------------------------
 
+def test_spawn_watchdog_uses_multiprocessing(monkeypatch):
+    """看门狗必须通过 multiprocessing spawn 拉起，而非依赖 sys.executable -c。
+
+    PyInstaller 打包后 sys.executable 是应用自身，无法作为 Python 解释器执行脚本。
+    """
+    mock_proc = MagicMock()
+    ctx = MagicMock()
+    ctx.Process.return_value = mock_proc
+
+    with patch.object(ww.multiprocessing, "get_context", return_value=ctx) as mock_ctx:
+        handle = ww._spawn_watchdog(1234, 3600)
+
+    mock_ctx.assert_called_once_with("spawn")
+    ctx.Process.assert_called_once_with(
+        target=ww._watchdog_main, args=(1234, 3600.0), daemon=True
+    )
+    mock_proc.start.assert_called_once()
+    assert handle.poll() is mock_proc.exitcode
+
+    mock_proc.is_alive.return_value = True
+    handle.terminate()
+    mock_proc.terminate.assert_called_once()
+
+
 def test_convert_file_com_timeout_triggers_kill(tmp_path: Path):
     """验证当发生超时时，触发看门狗杀进程，返回错误且不抛出未捕获异常。"""
     src = tmp_path / "hang.rtf"
@@ -373,7 +398,6 @@ def test_wincom_runner_failure_isolation_and_restart(tmp_path: Path):
          patch.object(ww, "convert_file_com", side_effect=fake_convert):
 
         runner = WincomRunner()
-        assert runner.jobs == 1
 
         with patch.object(WordSession, "start", autospec=True) as mock_start, \
              patch.object(WordSession, "stop", autospec=True) as mock_stop:
@@ -468,3 +492,92 @@ def test_sanitize_src_for_open_brackets(tmp_path: Path):
     open_path2, tmp_copy2 = ww._sanitize_src_for_open(plain)
     assert open_path2 == plain
     assert tmp_copy2 is None
+
+
+def test_postprocess_converted_docx(tmp_path: Path):
+    """测试 postprocess_converted_docx 的单遍整合处理：修复粗体与清理 updateFields。"""
+    import zipfile
+    from wdt.core.wincom_worker import postprocess_converted_docx
+
+    test_docx = tmp_path / "sample_converted.docx"
+    doc_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:body>'
+        b'<w:p>'
+        b'<w:pPr><w:outlineLvl w:val="0"/><w:rPr><w:b w:val="0"/></w:rPr></w:pPr>'
+        b'<w:r><w:t>Heading from RTF</w:t></w:r>'
+        b'</w:p>'
+        b'<w:p><w:r><w:t>Body paragraph</w:t></w:r></w:p>'
+        b'</w:body></w:document>'
+    )
+    settings_xml = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b'<w:updateFields w:val="true"/>'
+        b'</w:settings>'
+    )
+
+    with zipfile.ZipFile(test_docx, "w") as z:
+        z.writestr("word/document.xml", doc_xml)
+        z.writestr("word/settings.xml", settings_xml)
+
+    postprocess_converted_docx(test_docx)
+
+    with zipfile.ZipFile(test_docx, "r") as z:
+        patched_doc = z.read("word/document.xml")
+        patched_settings = z.read("word/settings.xml")
+
+    # 1. 验证标题粗体被成功修复
+    assert b'<w:b w:val="0"' not in patched_doc
+    assert b'<w:b/>' in patched_doc
+    # 2. 验证 updateFields 标记被彻底剥离
+    assert b'updateFields' not in patched_settings
+
+
+def test_postprocess_skips_clean_docx(tmp_path: Path):
+    """无需改动时不得重建压缩包（避免大文件无谓的解压/重压缩）。"""
+    import zipfile
+
+    clean_docx = tmp_path / "clean.docx"
+    with zipfile.ZipFile(clean_docx, "w") as z:
+        z.writestr(
+            "word/document.xml",
+            b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b"<w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>",
+        )
+        z.writestr(
+            "word/settings.xml",
+            b'<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+        )
+
+    with patch.object(ww, "rewrite_zip") as mock_rewrite:
+        ww.postprocess_converted_docx(clean_docx)
+    mock_rewrite.assert_not_called()
+
+
+def test_postprocess_skips_bold_scan_for_non_rtf(tmp_path: Path):
+    """非 RTF 来源不扫描 document.xml，仅在 settings 需要时重建。"""
+    import zipfile
+
+    docx_file = tmp_path / "from_doc.docx"
+    with zipfile.ZipFile(docx_file, "w") as z:
+        z.writestr(
+            "word/document.xml",
+            b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b"<w:body><w:p><w:pPr><w:outlineLvl w:val=\"0\"/>"
+            b"<w:rPr><w:b w:val=\"0\"/></w:rPr></w:pPr>"
+            b"<w:r><w:t>Heading</w:t></w:r></w:p></w:body></w:document>",
+        )
+        z.writestr(
+            "word/settings.xml",
+            b'<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>',
+        )
+
+    with patch.object(ww, "rewrite_zip") as mock_rewrite:
+        ww.postprocess_converted_docx(docx_file, fix_heading_bold=False)
+    mock_rewrite.assert_not_called()
+
+    with zipfile.ZipFile(docx_file, "r") as z:
+        assert b'<w:b w:val="0"' in z.read("word/document.xml")
+
