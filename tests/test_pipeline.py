@@ -175,6 +175,29 @@ def test_pipeline_force_and_skip(tmp_path: Path, monkeypatch):
     assert events_force[0].status == "ok"
 
 
+def test_pipeline_convert_docx_copies_without_word(tmp_path: Path, monkeypatch):
+    """DOCX→DOCX 转换应直接复制，不调用 Word COM 重新另存。"""
+    src = tmp_path / "report.docx"
+    build_docx(src, paragraphs=[{"text": "正文"}])
+    out_dir = tmp_path / "out"
+
+    runner = _make_fake_runner()
+    monkeypatch.setattr("wdt.pipeline.WincomRunner", lambda: runner)
+    monkeypatch.setattr("wdt.pipeline.is_wincom_supported", lambda: True)
+
+    events = run_pipeline(
+        [src],
+        PipelineOptions(mode="convert", out_dir=out_dir, make_docx=True),
+    )
+
+    dst = out_dir / "report.docx"
+    assert dst.is_file()
+    assert dst.read_bytes() == src.read_bytes()
+    assert events[0].status == "ok"
+    assert events[0].elapsed is not None
+    runner.convert.assert_not_called()
+
+
 def test_pipeline_unsupported_environment_raises(tmp_path: Path, monkeypatch):
     """当环境不支持 Word COM 时，流水线抛出异常。"""
     doc = tmp_path / "a.doc"

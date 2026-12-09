@@ -443,6 +443,32 @@ def _volume_toc_items(vol: SplitVolume) -> list[tuple[str, int, int]]:
     return items
 
 
+def _assemble_pdf(objects: Sequence[tuple[int, bytes]]) -> bytes:
+    """按对象真实偏移组装最小 PDF，避免手写 xref 偏移随内容漂移。"""
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: dict[int, int] = {}
+    for number, body in sorted(objects, key=lambda item: item[0]):
+        offsets[number] = len(out)
+        out += f"{number} 0 obj\n".encode("ascii")
+        out += body
+        out += b"\nendobj\n"
+
+    xref_offset = len(out)
+    total = max(offsets) + 1
+    out += f"xref\n0 {total}\n".encode("ascii")
+    out += b"0000000000 65535 f \n"
+    for number in range(1, total):
+        if number in offsets:
+            out += f"{offsets[number]:010d} 00000 n \n".encode("ascii")
+        else:
+            out += b"0000000000 65535 f \n"
+    out += (
+        f"trailer\n<< /Size {total} /Root 1 0 R >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n"
+    ).encode("ascii")
+    return bytes(out)
+
+
 def generate_toc_pdf_page(
     volume: SplitVolume,
     page_width: float = 595.276,  # A4 width in pt
@@ -529,50 +555,32 @@ def generate_toc_pdf_page(
     stream_content = "\n".join(content_lines).encode("latin-1")
 
     # 构建标准的 Type0 CIDFont 中文字体 PDF 页面（兼容 STSong-Light / SimSun）
-    mediabox_str = f"/MediaBox [0 0 {page_width:.2f} {page_height:.2f}] ".encode("ascii")
-    length_str = f"<< /Length {len(stream_content)} >>\n".encode("ascii")
-    pdf_obj = (
-        b"%PDF-1.4\n"
-        b"1 0 obj\n"
-        b"<< /Type /Catalog /Pages 2 0 R >>\n"
-        b"endobj\n"
-        b"2 0 obj\n"
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n"
-        b"endobj\n"
-        b"3 0 obj\n"
+    mediabox = f"/MediaBox [0 0 {page_width:.2f} {page_height:.2f}] ".encode("ascii")
+    page_obj = (
         b"<< /Type /Page /Parent 2 0 R "
-        + mediabox_str
+        + mediabox
         + b"/Contents 4 0 R /Resources << /Font << "
-        b"/F_CN << "
-        b"/Type /Font /Subtype /Type0 "
-        b"/BaseFont /STSong-Light "
-        b"/Encoding /UniGB-UTF16-UCS-2 "
-        b"/DescendantFonts [5 0 R] "
-        b">> >> >> >>\n"
-        b"endobj\n"
-        b"5 0 obj\n"
+        b"/F_CN << /Type /Font /Subtype /Type0 /BaseFont /STSong-Light "
+        b"/Encoding /UniGB-UTF16-UCS-2 /DescendantFonts [5 0 R] "
+        b">> >> >> >>"
+    )
+    font_obj = (
         b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light "
-        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> "
-        b">> endobj\n"
-        b"4 0 obj\n"
-        + length_str
-        + b"stream\n"
+        b"/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>"
+    )
+    content_obj = (
+        f"<< /Length {len(stream_content)} >>\nstream\n".encode("ascii")
         + stream_content
-        + b"\nendstream\n"
-        b"endobj\n"
-        b"xref\n"
-        b"0 6\n"
-        b"0000000000 65535 f \n"
-        b"0000000009 00000 n \n"
-        b"0000000058 00000 n \n"
-        b"0000000115 00000 n \n"
-        b"0000000450 00000 n \n"
-        b"0000000300 00000 n \n"
-        b"trailer\n"
-        b"<< /Size 6 /Root 1 0 R >>\n"
-        b"startxref\n"
-        b"550\n"
-        b"%%EOF\n"
+        + b"\nendstream"
+    )
+    pdf_obj = _assemble_pdf(
+        [
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            (3, page_obj),
+            (4, content_obj),
+            (5, font_obj),
+        ]
     )
 
     tmp_reader = PdfReader(io.BytesIO(pdf_obj))
@@ -635,19 +643,13 @@ def split_pdf_by_outline(
     vol_toc_items: list[list[list[tuple[str, int, int]]]] = []  # 卷 -> 页 -> 条目
     toc_pdf_bytes_list: list[bytes] = []  # 平铺：与 toc_specs 一一对应
     if with_visual_toc:
-        toc_specs = []
+        toc_page_specs: list[list[tuple[str, int, int]]] = []
         for vol in volumes:
             items = _volume_toc_items(vol)
             pages = [items[i : i + _TOC_ITEMS_PER_PAGE] for i in range(0, len(items), _TOC_ITEMS_PER_PAGE)] or [[]]
             vol_toc_items.append(pages)
-            for page_items in pages:
-                toc_specs.append({
-                    "vol_title": "",
-                    "overview_text": "",
-                    "items": page_items,
-                    "footer_text": "",
-                })
-        toc_pdf_bytes_list = create_toc_pages_batch(toc_specs, style=style)
+            toc_page_specs.extend(pages)
+        toc_pdf_bytes_list = create_toc_pages_batch(toc_page_specs, style=style)
 
     results: list[SplitResult] = []
     digits = len(str(len(volumes)))

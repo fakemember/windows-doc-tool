@@ -23,6 +23,11 @@ class TocStyle(Enum):
     MINIMAL_CLEAN = "minimal"          # 极简纯净 (无导线，依靠对齐与低饱和度灰阶隔离)
 
 
+def toc_leader(style: TocStyle) -> str:
+    """目录条目的制表位导线类型。"""
+    return "none" if style == TocStyle.MINIMAL_CLEAN else "dot"
+
+
 def _toc_heading_style(style: TocStyle) -> str:
     """生成 TOC Heading 大标题段落样式"""
     if style == TocStyle.REGULATORY_LISTING:

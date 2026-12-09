@@ -24,7 +24,12 @@ from wdt.toc.heading_detector import (
     fix_heading_paragraph_bold,
 )
 from wdt.toc.page_calculator import PageMode, compute_pages
-from wdt.toc.styles_templates import HYPERLINK_STYLE_ID, TocStyle, toc_styles_fragment
+from wdt.toc.styles_templates import (
+    HYPERLINK_STYLE_ID,
+    TocStyle,
+    toc_leader,
+    toc_styles_fragment,
+)
 from wdt.toc.zip_rewriter import rewrite_zip
 
 # 默认目录每页约容纳 38 行（基准版心高 11187 twips = SAS landscape 正文节 11907 - 上 432 - 下 288，
@@ -203,8 +208,7 @@ def _build_toc_entry_xml(
     escaped_title = html.escape(heading.text)
 
     # 导线设置
-    leader = "none" if style == TocStyle.MINIMAL_CLEAN else "dot"
-    tab_pr = f'<w:tabs><w:tab w:val="right" w:leader="{leader}" w:pos="{tab_pos}"/></w:tabs>'
+    tab_pr = f'<w:tabs><w:tab w:val="right" w:leader="{toc_leader(style)}" w:pos="{tab_pos}"/></w:tabs>'
 
     # 标题字体与颜色
     if style == TocStyle.MODERN_ACCENT:

@@ -5,13 +5,18 @@ PDF 拆分与独立目录重构单元测试。
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 import pytest
 from pypdf import PdfReader, PdfWriter
 
 from wdt.core.pdf_splitter import (
+    SplitVolume,
+    TocNode,
+    _assemble_pdf,
     extract_outline_tree,
+    generate_toc_pdf_page,
     plan_volume_splits,
     split_pdf_by_outline,
 )
@@ -74,6 +79,46 @@ def test_extract_and_plan_volumes(tmp_path: Path):
     # 卷 3 包含 Chapter 3 (原页 5..5)
     assert vols[2].page_start == 5
     assert vols[2].page_end == 5
+
+
+def test_assemble_pdf_writes_real_xref_offsets():
+    """xref 偏移必须随对象内容长度真实计算，而不是硬编码固定值。"""
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R >>"),
+        (4, b"<< /Length 10 >>\nstream\n1234567890\nendstream"),
+    ]
+    data = _assemble_pdf(objects)
+
+    assert data.startswith(b"%PDF-1.4")
+    m = re.search(rb"startxref\n(\d+)\n", data)
+    assert m is not None
+    xref_offset = int(m.group(1))
+    assert data[xref_offset : xref_offset + 4] == b"xref"
+
+    entries = data[xref_offset:].split(b"\n")
+    assert entries[1] == b"0 5"
+    for number in range(1, 5):
+        offset = int(entries[2 + number][:10])
+        assert data[offset:].startswith(f"{number} 0 obj".encode())
+
+
+def test_generate_toc_pdf_page_is_parseable():
+    """兜底目录页应能被 pypdf 正常解析。"""
+    volume = SplitVolume(
+        volume_index=1,
+        title="Vol 1",
+        page_start=0,
+        page_end=0,
+        root_node=TocNode(title="Vol 1", page_index=0),
+    )
+    data = generate_toc_pdf_page(
+        volume,
+        items_override=[("1 Introduction", 1, 1), ("2 Methods", 2, 1)],
+    )
+    assert data.startswith(b"%PDF")
+    assert len(PdfReader(io.BytesIO(data)).pages) == 1
 
 
 def test_split_pdf_with_visual_toc(tmp_path: Path):

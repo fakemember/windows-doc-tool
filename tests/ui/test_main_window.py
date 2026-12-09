@@ -37,6 +37,9 @@ def main_window(qapp):
     """创建新的 MainWindow 实例，并在测试结束后清理。"""
     win = MainWindow()
     yield win
+    # 清理测试遗留的 mock worker，避免 closeEvent 弹出真实确认框阻塞测试
+    win.worker = None
+    win.split_worker = None
     win.close()
 
 
@@ -154,6 +157,48 @@ def test_pipeline_event_elapsed_column(tmp_path: Path, main_window):
     assert main_window.table.item(0, 3).text() == "1.23s"
 
 
+def test_close_during_running_worker_stays_open(main_window, monkeypatch):
+    """任务运行中关闭窗口需先确认；选择“否”时取消退出。"""
+    fake_worker = MagicMock()
+    fake_worker.isRunning.return_value = True
+    main_window.worker = fake_worker
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *a, **k: QMessageBox.StandardButton.No,
+    )
+    event = MagicMock()
+    main_window.closeEvent(event)
+
+    fake_worker.cancel.assert_not_called()
+    event.ignore.assert_called_once()
+    event.accept.assert_not_called()
+
+    main_window.worker = None
+
+
+def test_close_running_worker_waits_for_shutdown(main_window, monkeypatch):
+    """确认退出后应请求取消并等待线程结束，再接受关闭事件。"""
+    fake_worker = MagicMock()
+    fake_worker.isRunning.side_effect = [True, True, False]
+    main_window.worker = fake_worker
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *a, **k: QMessageBox.StandardButton.Yes,
+    )
+    event = MagicMock()
+    main_window.closeEvent(event)
+
+    fake_worker.cancel.assert_called_once()
+    fake_worker.wait.assert_called_once()
+    event.accept.assert_called_once()
+
+    main_window.worker = None
+
+
 def test_cancel_button_state(main_window):
     """测试中止操作时按钮状态切换。"""
     mock_worker = MagicMock()
@@ -169,6 +214,8 @@ def test_cancel_button_state(main_window):
     mock_worker.cancel.assert_called_once()
     assert main_window.btn_cancel.text() == "正在中止…"
     assert main_window.btn_cancel.isEnabled() is False
+
+    main_window.worker = None
 
 
 def test_clear_and_remove_items(tmp_path: Path, main_window):

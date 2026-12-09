@@ -17,7 +17,7 @@ from wdt.core.wincom_worker import (
     export_pdf_com,
     is_wincom_supported,
 )
-from wdt.toc.styles_templates import TocStyle
+from wdt.toc.styles_templates import TocStyle, toc_leader, toc_styles_fragment
 
 logger = logging.getLogger(__name__)
 
@@ -101,105 +101,40 @@ def _build_minimal_docx(
 
 
 def _get_styles_xml(style: TocStyle) -> str:
-    """根据 TocStyle 动态生成 styles.xml 样式配置。"""
-    if style == TocStyle.MODERN_ACCENT:
-        font_ascii = "Calibri"
-        font_ea = "微软雅黑"
-        h1_color = "1F4E79"
-        h1_jc = "left"
-        h1_sz = "30"
-        item_color = "1F2937"
-        item_sz = "20"
-        line_rule = 'w:line="280" w:lineRule="auto"'
-    elif style == TocStyle.REGULATORY_LISTING:
-        font_ascii = "Times New Roman"
-        font_ea = "宋体"
-        h1_color = "000000"
-        h1_jc = "center"
-        h1_sz = "24"
-        item_color = "000000"
-        item_sz = "21"
-        line_rule = 'w:line="240" w:lineRule="auto"'
-    elif style == TocStyle.MINIMAL_CLEAN:
-        font_ascii = "Arial"
-        font_ea = "微软雅黑"
-        h1_color = "334155"
-        h1_jc = "left"
-        h1_sz = "26"
-        item_color = "334155"
-        item_sz = "20"
-        line_rule = 'w:line="270" w:lineRule="auto"'
-    else:  # CLASSIC_DOT
-        font_ascii = "Times New Roman"
-        font_ea = "宋体"
-        h1_color = "000000"
-        h1_jc = "center"
-        h1_sz = "28"
-        item_color = "111827"
-        item_sz = "21"
-        line_rule = 'w:line="260" w:lineRule="auto"'
-
-    return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:styleId="Normal" w:default="1">
-    <w:name w:val="Normal"/>
-    <w:rPr>
-      <w:rFonts w:ascii="{font_ascii}" w:eastAsia="{font_ea}" w:hAnsi="{font_ascii}" w:cs="{font_ascii}"/>
-      <w:sz w:val="{item_sz}"/>
-      <w:szCs w:val="{item_sz}"/>
-    </w:rPr>
-  </w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1">
-    <w:name w:val="heading 1"/>
-    <w:pPr><w:jc w:val="{h1_jc}"/><w:spacing w:before="180" w:after="220"/></w:pPr>
-    <w:rPr>
-      <w:rFonts w:ascii="{font_ascii}" w:eastAsia="{font_ea}" w:hAnsi="{font_ascii}" w:cs="{font_ascii}"/>
-      <w:b/><w:sz w:val="{h1_sz}"/><w:szCs w:val="{h1_sz}"/><w:color w:val="{h1_color}"/>
-    </w:rPr>
-  </w:style>
-  <w:style w:type="paragraph" w:styleId="SubHeader">
-    <w:name w:val="SubHeader"/>
-    <w:pPr><w:spacing w:before="0" w:after="140"/></w:pPr>
-    <w:rPr>
-      <w:rFonts w:ascii="{font_ascii}" w:eastAsia="{font_ea}" w:hAnsi="{font_ascii}" w:cs="{font_ascii}"/>
-      <w:sz w:val="18"/><w:szCs w:val="18"/><w:color w:val="64748B"/>
-    </w:rPr>
-  </w:style>
-  <w:style w:type="paragraph" w:styleId="TocItem">
-    <w:name w:val="TocItem"/>
-    <w:pPr><w:spacing {line_rule}/></w:pPr>
-    <w:rPr>
-      <w:rFonts w:ascii="{font_ascii}" w:eastAsia="{font_ea}" w:hAnsi="{font_ascii}" w:cs="{font_ascii}"/>
-      <w:sz w:val="{item_sz}"/><w:szCs w:val="{item_sz}"/><w:color w:val="{item_color}"/>
-    </w:rPr>
-  </w:style>
-  <w:style w:type="paragraph" w:styleId="FooterNote">
-    <w:name w:val="FooterNote"/>
-    <w:pPr><w:spacing w:before="180" w:after="40"/></w:pPr>
-    <w:rPr>
-      <w:rFonts w:ascii="{font_ascii}" w:eastAsia="{font_ea}" w:hAnsi="{font_ascii}" w:cs="{font_ascii}"/>
-      <w:sz w:val="17"/><w:szCs w:val="17"/><w:color w:val="94A3B8"/>
-    </w:rPr>
-  </w:style>
-</w:styles>"""
+    """复用正文目录样式定义，保证分卷目录页与 DOCX 目录视觉同源。"""
+    fragment = toc_styles_fragment(style, depth=3)
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:style w:type="paragraph" w:styleId="Normal" w:default="1">'
+        '<w:name w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>'
+        "</w:style>"
+        f"{fragment}"
+        "</w:styles>"
+    )
 
 
 def create_toc_pages_batch(
-    toc_specs: Sequence[dict],
+    pages: Sequence[Sequence[tuple[str, int, int]]],
     style: TocStyle = TocStyle.REGULATORY_LISTING,
 ) -> list[bytes]:
     """批量生成所有分卷目录页 PDF 字节流。
 
-    利用真实 Tab Leader 右对齐制表位实现完美点导线排版，绝无字符串手工拼凑。
+    pages 为「每页标题条目」列表，条目为 (标题, 卷内页码, 层级)。
+    样式与 DOCX 目录共用 styles_templates，利用真实 Tab Leader 实现点导线。
     """
-    if not toc_specs:
+    if not pages:
         return []
 
     styles_xml = _get_styles_xml(style)
-    leader_type = "none" if style == TocStyle.MINIMAL_CLEAN else "dot"
     tab_pos = 9026  # A4 可用宽度制表位
+    tab_xml = (
+        f'<w:tabs><w:tab w:val="right" w:leader="{toc_leader(style)}" '
+        f'w:pos="{tab_pos}"/></w:tabs>'
+    )
+    max_items = 24
 
-    results: list[bytes] = [b""] * len(toc_specs)
+    results: list[bytes] = [b""] * len(pages)
     if not is_wincom_supported():
         return results
 
@@ -207,47 +142,24 @@ def create_toc_pages_batch(
         tmp_base = Path(tmp_dir)
         docx_pdf_pairs = []
 
-        for idx, spec in enumerate(toc_specs):
-            paragraphs = []
-            # 顶部大标题
-            paragraphs.append({"text": "目    录", "pstyle": "Heading1"})
-
-            # 副标题 / 分卷概要
-            v_title = spec.get("vol_title", "")
-            if v_title:
-                paragraphs.append({"text": v_title, "pstyle": "SubHeader"})
-
-            items = spec["items"]
-            max_items = 24
-            tab_xml = f'<w:tabs><w:tab w:val="right" w:leader="{leader_type}" w:pos="{tab_pos}"/></w:tabs>'
-
-            for title, page_num, lvl in items[:max_items]:
-                indent_str = "    " * (max(1, min(3, lvl)) - 1)
-                full_title = f"{indent_str}{title}"
-                is_bold = (lvl == 1 and style in (TocStyle.MODERN_ACCENT, TocStyle.REGULATORY_LISTING))
-                title_rpr = "<w:rPr><w:b/></w:rPr>" if is_bold else ""
-                page_color = "7F7F7F" if style == TocStyle.MINIMAL_CLEAN else "111827"
-                page_rpr = f'<w:rPr><w:color w:val="{page_color}"/></w:rPr>'
-
-                paragraphs.append({
-                    "pstyle": "TocItem",
-                    "tabs": tab_xml,
-                    "runs": [
-                        {"text": full_title, "rpr": title_rpr},
-                        {"tab": True},
-                        {"text": str(page_num), "rpr": page_rpr},
-                    ],
-                })
+        for idx, items in enumerate(pages):
+            paragraphs = [{"text": "目    录", "pstyle": "TOC"}]
 
             if len(items) > max_items:
-                omitted = len(items) - max_items
-                paragraphs.append({
-                    "text": f"[+ 尚有 {omitted} 个条目未在概览页展开...]",
-                    "pstyle": "FooterNote",
-                })
+                logger.warning(
+                    "分卷目录页条目超过单页容量，已截断 %d 条", len(items) - max_items
+                )
 
-            if spec.get("footer_text"):
-                paragraphs.append({"text": spec["footer_text"], "pstyle": "FooterNote"})
+            for title, page_num, lvl in items[:max_items]:
+                paragraphs.append({
+                    "pstyle": f"TOC{max(1, min(3, lvl))}",
+                    "tabs": tab_xml,
+                    "runs": [
+                        {"text": title},
+                        {"tab": True},
+                        {"text": str(page_num)},
+                    ],
+                })
 
             t_docx = tmp_base / f"toc_{idx}.docx"
             t_pdf = tmp_base / f"toc_{idx}.pdf"

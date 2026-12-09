@@ -208,6 +208,25 @@ def _run_pipeline_impl(
             target_ext = f".{cur_target}"
             work_pairs: list[tuple[Path, Path]] = []
             for src in files:
+                # DOCX→DOCX 无需 Word 重新另存，直接复制更安全且快得多
+                if cur_target == "docx" and src.suffix.lower() == ".docx":
+                    dst = resolve_destination(
+                        src, target_ext, options.out_dir, options.base_dir
+                    )
+                    if options.out_dir is None or dst.resolve() == src.resolve():
+                        continue
+                    if dst.exists() and not options.force:
+                        emit(stage, src, "skipped", f"目标已存在: {dst.name}")
+                        continue
+                    try:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        t0 = time.time()
+                        shutil.copy2(src, dst)
+                        emit(stage, src, "ok", "复制到输出目录", elapsed=time.time() - t0)
+                    except OSError as e:
+                        emit(stage, src, "failed", f"复制失败: {e}")
+                    continue
+
                 if src.suffix.lower() == target_ext and options.out_dir is None:
                     continue
 

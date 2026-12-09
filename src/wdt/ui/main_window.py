@@ -1210,13 +1210,42 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """窗口关闭时安全退出正在执行的工作线程，避免残留或损坏文件。"""
+        workers = [
+            w
+            for w in (self.worker, self.split_worker)
+            if w is not None and w.isRunning()
+        ]
+        if not workers:
+            event.accept()
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "任务进行中",
+            "仍有文档正在转换或拆分，立即退出可能导致文件不完整。确定要退出吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            event.ignore()
+            return
+
         if self.worker is not None and self.worker.isRunning():
             self.worker.cancel()
-            self.worker.wait(2000)
-
         if self.split_worker is not None and self.split_worker.isRunning():
             self.split_worker.requestInterruption()
-            self.split_worker.wait(2000)
+
+        # 给后台线程留出收尾与文件落盘时间；仍存活则取消退出，避免留下半个文件。
+        for w in workers:
+            w.wait(10000)
+        if any(w.isRunning() for w in workers):
+            QMessageBox.warning(
+                self,
+                "任务尚未结束",
+                "后台任务仍在写入文件，已取消退出。请等待任务完成或点击「中止」后再关闭窗口。",
+            )
+            event.ignore()
+            return
 
         event.accept()
 
