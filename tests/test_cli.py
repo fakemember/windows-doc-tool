@@ -16,7 +16,7 @@ from wdt.core.engine_finder import EngineNotFoundError, find_word_engine
 from wdt.core.wincom_worker import is_wincom_supported
 from wdt.main import main
 
-_HAS_WORD = is_wincom_supported()
+_HAS_WORD = is_wincom_supported() and find_word_engine().available
 
 
 def test_main_no_args(capsys):
@@ -142,6 +142,7 @@ def test_run_pipeline(tmp_path: Path):
     assert b"_WDToc" in xml_bytes
 
 
+@pytest.mark.skipif(not _HAS_WORD, reason="系统未就绪 Word COM 引擎")
 def test_run_pdf_dynamic_supported(tmp_path: Path):
     """测试 run 命令下 --pdf 与 --page-mode dynamic 正常协同工作。"""
     doc_path = tmp_path / "dynamic_doc.docx"
